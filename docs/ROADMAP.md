@@ -693,9 +693,22 @@ Details are in [eks.md](eks.md).
       - both apps logged in with the one password;
       - the EKS app wrote after promotion, and k3s read that row after switching back.
 - [ ] **RDS** as a separate write-up or experiment, after the cutover.
-- [ ] **Cutover plan.** Run both clusters side by side. Argo CD syncs both. Restore the latest CNPG backup
-      into the new database, switch writes during a short freeze, and move traffic through weighted DNS
-      (Route 53, 10% → 50% → 100%) while watching both clusters' SLO dashboards.
+- [ ] **Slice 5, the cutover:** database first, then traffic. After a switchover the old cluster's database
+      replays WAL and can't take writes, and the two VPCs aren't connected, so today the old side's app can only
+      read (found in slice 3). So both apps must write to whichever database is the primary:
+      - **VPC peering** between the k3s VPC (10.40.0.0/16) and EKS's (10.50.0.0/16), with security group rules
+        and a NetworkPolicy exception for Postgres on 5432 only;
+      - **one address for "the primary"**, used by both apps instead of their own `storefront-db-rw`: an internal
+        load balancer in front of each cluster's primary, and a Service on each cluster that
+        `scripts/db-switchover.sh` repoints when it switches;
+      - then **the cutover**: switch the database to EKS (about 30 s of failed writes, measured in slice 3),
+        then move traffic through weighted DNS (Route 53, 10% → 50% → 100%) while both clusters' SLO dashboards
+        are watched. Writes from k3s cross the peering while traffic is split; the dashboards show the latency
+        that adds;
+      - **a domain**, chosen here.
+
+      This replaces the earlier plan, which shifted traffic with weighted DNS while each app wrote only to its own
+      database.
 - [ ] Tear down the k3s environment only after a full day on EKS without burn-rate alerts.
 
 **Done when:** Traffic is fully on EKS, the k3s Terraform is removed (or kept as a documented alternative), and the

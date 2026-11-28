@@ -12,7 +12,8 @@ run myself"). It's being built in slices, each working before the next
 4. **Secrets**: Parameter Store as the one source for the Slack webhooks, the Grafana Cloud token and the database
    password, turned into Secrets by External Secrets on EKS and by `make up` on k3s. *Done, checked on 2026-11-26
    (below).*
-5. The cutover: a domain, weighted DNS (10% → 50% → 100%), then the zone-failure experiment.
+5. The cutover: VPC peering so both apps write to the one primary, the database switched first, then traffic
+   through weighted DNS (10% → 50% → 100%), a domain, then the zone-failure experiment.
 
 ```
 terraform/aws/bootstrap   once: state and backup buckets, budget, the CI role (now also allowed to destroy EKS)
@@ -165,7 +166,8 @@ and reruns of `make up`/`make eks-up`. The soak drill now removes only its own p
 written while EKS was the primary.
 
 The app's traffic doesn't move here: each cluster's app uses its own database, so after a switchover the old side's
-writes fail. Moving traffic is the cutover's DNS step (slice 5).
+writes fail. Slice 5 fixes that: with the VPCs peered, both apps write to whichever database is the primary, and only
+then does traffic move through DNS.
 
 ## Secrets (slice 4)
 
