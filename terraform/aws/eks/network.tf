@@ -55,6 +55,17 @@ resource "aws_subnet" "private" {
   })
 }
 
+# The last /28 of each private subnet, kept for addresses set by hand: the VPC CNI won't hand them to pods. The
+# internal NLB in front of the database (k8s/overlays/eks/db-cross-cluster.yaml) takes .250 in each, so the k3s side
+# can be told its address in git, and EKS's NetworkPolicy can admit exactly those three (slice 5, docs/eks.md).
+resource "aws_ec2_subnet_cidr_reservation" "fixed" {
+  count            = length(aws_subnet.private)
+  subnet_id        = aws_subnet.private[count.index].id
+  cidr_block       = cidrsubnet(aws_subnet.private[count.index].cidr_block, 9, 511) # 10.50.63.240/28, .95.240, .127.240
+  reservation_type = "explicit"
+  description      = "fixed addresses: the database NLB"
+}
+
 resource "aws_eip" "nat" {
   domain = "vpc"
   tags   = { Name = "${var.cluster_name}-nat" }

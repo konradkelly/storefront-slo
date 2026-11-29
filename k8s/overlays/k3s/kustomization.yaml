@@ -17,6 +17,7 @@ resources:
   - backups.yaml
   - backup-alerts.yaml
   - eks-archive.yaml
+  - db-primary.yaml
 
 patches:
   # Ship WAL through the Barman Cloud plugin (installed by Argo CD, k8s/platform/values-k3s.yaml) to the ObjectStore in backups.yaml.
@@ -68,6 +69,8 @@ patches:
                 serverName: storefront-db
   # PAYMENT_FAILURE_RATE, the knob scripts/experiments/k3s-fault.sh turns.
   - path: payment-fault.yaml
+  # The database through the storefront-db-primary alias, which the cutover repoints (db-primary.yaml).
+  - path: db-url.yaml
 
 # Keep images last: scripts/promote-image.sh rewrites everything after this line.
 images:

@@ -1,0 +1,69 @@
+# Where the app's database connection goes (DB_URL in the kustomization): storefront-db-primary, a DNS alias.
+#   - normally this cluster's own primary, storefront-db-rw, as git says below;
+#   - during the cutover, the EKS database (slice 5, docs/eks.md): scripts/db-switchover.sh points the alias at
+#     storefront-db-eks with an override on the storefront Argo CD Application, just before it demotes this database,
+#     so the app writes to whichever database is the primary while traffic moves between the clusters.
+apiVersion: v1
+kind: Service
+metadata:
+  name: storefront-db-primary
+  namespace: storefront
+spec:
+  type: ExternalName
+  externalName: storefront-db-rw.storefront.svc.cluster.local
+---
+# The EKS database's internal NLB (k8s/overlays/eks/db-cross-cluster.yaml), over the VPC peering: no selector, its
+# three fixed addresses listed by hand.
+apiVersion: v1
+kind: Service
+metadata:
+  name: storefront-db-eks
+  namespace: storefront
+  annotations:
+    ignore-check.kube-linter.io/dangling-service: "No selector on purpose: its EndpointSlice lists the EKS NLB's addresses."
+spec:
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+      protocol: TCP
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: storefront-db-eks
+  namespace: storefront
+  labels:
+    kubernetes.io/service-name: storefront-db-eks
+    endpointslice.kubernetes.io/managed-by: storefront-pulse-git # not the EndpointSlice controller
+addressType: IPv4
+ports:
+  - name: postgres
+    port: 5432
+    protocol: TCP
+endpoints:
+  - addresses: ["10.50.63.250"]
+    conditions: {ready: true}
+  - addresses: ["10.50.95.250"]
+    conditions: {ready: true}
+  - addresses: ["10.50.127.250"]
+    conditions: {ready: true}
+---
+# The app may reach those three addresses on 5432 (the base policy only allows this cluster's database pods).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: storefront-api-to-eks-db
+  namespace: storefront
+spec:
+  podSelector:
+    matchLabels:
+      app: storefront-api
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock: { cidr: 10.50.63.250/32 }
+        - ipBlock: { cidr: 10.50.95.250/32 }
+        - ipBlock: { cidr: 10.50.127.250/32 }
+      ports:
+        - { protocol: TCP, port: 5432 }

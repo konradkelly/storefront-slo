@@ -29,3 +29,8 @@ output "nat_public_ip" {
   value       = aws_eip.nat.public_ip
   description = "Every outbound connection from the cluster comes from this address."
 }
+
+output "db_nlb_private_ips" {
+  value       = [for r in aws_ec2_subnet_cidr_reservation.fixed : cidrhost(r.cidr_block, 10)]
+  description = "The database NLB's addresses (x.x.x.250), which k8s/overlays/k3s and k8s/overlays/eks name."
+}

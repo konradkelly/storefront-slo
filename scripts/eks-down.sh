@@ -19,13 +19,18 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 tf() { terraform -chdir=terraform/aws/eks "$@"; }
+# The VPC peering first (slice 5): it needs both VPCs, and neither should go while it still points at them.
+bash scripts/peering-down.sh
 account=$(aws sts get-caller-identity --query Account --output text)
 tf init -input=false -reconfigure -backend-config="bucket=storefront-pulse-tfstate-$account" >/dev/null
 if ! tf state list 2>/dev/null | grep -q .; then
   echo "Nothing in the EKS state: nothing to destroy."
   exit 0
 fi
-cluster=$(tf output -raw cluster_name 2>/dev/null || echo storefront-eks)
+# Checked, not trusted: with no outputs in the state (a half-finished destroy), `output -raw` exits 0 and prints a
+# warning on stdout, and 2026-11-28's run then looked for volumes tagged with that warning and left two behind.
+cluster=$(tf output -raw cluster_name 2>/dev/null || true)
+[[ "$cluster" =~ ^[a-z0-9-]+$ ]] || cluster=storefront-eks
 vpc=$(tf output -raw vpc_id 2>/dev/null || true)
 export AWS_REGION=$(tf output -raw region 2>/dev/null || echo us-east-1)
 # The load balancer controller tags what it creates with elbv2.k8s.aws/cluster=<cluster name>.

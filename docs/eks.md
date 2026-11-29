@@ -12,8 +12,9 @@ run myself"). It's being built in slices, each working before the next
 4. **Secrets**: Parameter Store as the one source for the Slack webhooks, the Grafana Cloud token and the database
    password, turned into Secrets by External Secrets on EKS and by `make up` on k3s. *Done, checked on 2026-11-26
    (below).*
-5. The cutover: VPC peering so both apps write to the one primary, the database switched first, then traffic
-   through weighted DNS (10% → 50% → 100%), a domain, then the zone-failure experiment.
+5. **The cutover**: VPC peering so the k3s app writes to whichever database is the primary, the database
+   switched first, then traffic through weighted DNS (10% → 50% → 100%) on `storefront-slo.click`, then the
+   zone-failure experiment. *The peering and the database path: checked on 2026-11-28.*
 
 ```
 terraform/aws/bootstrap   once: state and backup buckets, budget, the CI role (now also allowed to destroy EKS)
@@ -35,6 +36,7 @@ terraform -chdir=terraform/aws/bootstrap apply
 bash scripts/secrets-push.sh   # once, and after changing a local secret file: the values into Parameter Store
 make up          # k3s first, once: the EKS database is restored from k3s's archive
 make eks-up      # the cluster (15-20 minutes), then Argo CD installs the platform (10-30 more)
+make peering-up  # peer the two VPCs, so the k3s app can write to the EKS database (the cutover)
 bash scripts/db-switchover.sh eks   # make the EKS database the primary; `... k3s` switches back
 make eks-down    # about 15 minutes
 make eks-plan    # what would change, without changing it
@@ -61,9 +63,10 @@ as k3s, and `make keep HOURS=…` keeps both.
 | The NAT gateway's public IPv4 | $0.005/hr |
 | 3 × 30 GB gp3 root volumes | about $0.010/hr |
 | Network Load Balancer | $0.0225/hr, plus about $0.006 per unit of use (a lab barely uses one) |
+| The database's internal NLB (slice 5) | $0.0225/hr |
 | The NLB's 3 Elastic IPs | $0.015/hr |
 | Postgres's 2 × 1 GiB gp3 volumes | under $0.001/hr |
-| **Total** | **about $0.33/hr, $8/day** |
+| **Total** | **about $0.35/hr, $8.50/day** |
 
 That's about $0.14/hr more than k3s ($0.19/hr). The control plane costs about what the k3s server did. Most of the
 difference is the NAT gateway and the load balancer, the two things that replace the server's public IP.
@@ -196,6 +199,51 @@ SecureString ones are encrypted with the AWS-managed `aws/ssm` key.
 keeps the role's old password until CloudNativePG sets it again at bootstrap or promotion. Both overlays name
 `storefront-db-app` in their bootstrap, so every new database (initdb or restore) takes the parameter's value.
 Rotating it isn't scripted or tested yet.
+
+## The cutover (slice 5)
+
+Database first, then traffic. After a switchover the old cluster's database replays WAL and takes no writes, so an app
+can only follow the primary if it can reach the other cluster. The two VPCs are peered for that, one way in practice:
+the k3s app writes to the EKS database. The EKS app always uses its own database, so EKS gets traffic only while
+its database is the primary:
+- **the cutover:** switch the database to EKS while all traffic is still on k3s. The k3s app now writes to EKS over
+  the peering. Only then does DNS move traffic to EKS;
+- **a rollback:** move all traffic back to k3s first, then switch the database back.
+
+```
+            k3s                                                     EKS
+  app -> storefront-db-primary --(switchover)--> storefront-db-eks --peering--> internal NLB -> Postgres primary
+           (alias: own -rw normally)              10.50.{63,95,127}.250            (k8s/overlays/eks/db-cross-cluster.yaml)
+```
+
+- **The peering** ([terraform/aws/peering](../terraform/aws/peering)) is its own stack, because it needs both VPCs and
+  each comes and goes on its own. `make peering-up` applies it, with routes both ways and nothing else. Both down
+  scripts remove it first, so neither VPC is deleted under it.
+- **The NLB** is internal, on three addresses Terraform keeps out of the VPC CNI's hands (a /28 reserved at the top
+  of each private subnet). That lets the k3s side name them in git (a selectorless Service and its EndpointSlice),
+  and EKS's NetworkPolicy admit exactly them on 5432. Its security group admits only the k3s VPC.
+- **The alias.** The k3s app connects to `storefront-db-primary`, an ExternalName Service, normally for its own
+  `storefront-db-rw`. `scripts/db-switchover.sh` repoints it, through the same kind of override on the storefront
+  Application as the database's `primary`, just before the demotion. Connections the app opens after that go to the
+  new primary, and the ones still open to the old one close when it's demoted, after it has kept what they wrote.
+  Repointing the alias doesn't change the Deployment, so it doesn't start a canary release.
+- **Checks:** before switching to EKS, the script checks that the k3s app reaches the EKS database over the peering.
+
+**Checked on 2026-11-28**, four switchovers (to EKS and back, twice). Writes stopped for 44, 37, 34 and 38 s, against
+29-34 s in slice 3: repointing the alias adds 6-7 s. Every row matched on both sides each time. After each switch to
+EKS, a cart item POSTed to the **k3s** storefront (HTTP 201) was in EKS's database, and the k3s replica had it within
+seconds; after each switch back, k3s wrote locally again. Three things broke on the way, all fixed:
+- Argo CD ignores EndpointSlices by default (`resource.exclusions` in its install), so the k3s Service for the EKS
+  database synced with no addresses. [k8s/argocd/argocd-cm.yaml](../k8s/argocd/argocd-cm.yaml) now pins the default
+  list without EndpointSlice.
+- The script requested the post-switchover base backup before CloudNativePG's restart of the new primary, and the
+  backup failed with "the database system is shutting down". It now waits for that restart first, and stops at once
+  if a backup fails.
+- Argo CD writes the Application's status every few seconds, so the script's patches, which carry the
+  resourceVersion they read, sometimes got 409 Conflict. They now read again and retry.
+
+Still to build: the domain's DNS records (weighted, Route 53), the traffic ramp with both clusters' SLO dashboards,
+and the zone-failure experiment.
 
 ## What `make eks-down` cleans up
 

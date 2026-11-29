@@ -1,0 +1,55 @@
+# How the k3s app reaches this database during the cutover (slice 5, docs/eks.md): an internal Network Load Balancer
+# in front of whichever instance is the primary, reached over the VPC peering (terraform/aws/peering).
+#
+#   - on three fixed addresses, .250 at the top of each private subnet, which Terraform keeps out of the VPC CNI's
+#     hands (aws_ec2_subnet_cidr_reservation in terraform/aws/eks/network.tf). The k3s overlay names them, and the
+#     NetworkPolicy below admits exactly them;
+#   - its security group admits only the k3s VPC (loadBalancerSourceRanges);
+#   - IP targets, without client IP preservation, so Postgres sees the NLB's own addresses, health checks included.
+#
+# It points at the designated primary while EKS is k3s's replica too: harmless, since the k3s app only uses it once
+# scripts/db-switchover.sh has made this database the primary.
+apiVersion: v1
+kind: Service
+metadata:
+  name: storefront-db-cross-cluster
+  namespace: storefront
+  annotations:
+    ignore-check.kube-linter.io/dangling-service: "Its pods are CloudNativePG's, made at runtime, not in these manifests."
+    service.beta.kubernetes.io/aws-load-balancer-scheme: internal
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+    service.beta.kubernetes.io/aws-load-balancer-private-ipv4-addresses: 10.50.63.250, 10.50.95.250, 10.50.127.250
+    service.beta.kubernetes.io/aws-load-balancer-attributes: load_balancing.cross_zone.enabled=true
+    service.beta.kubernetes.io/aws-load-balancer-target-group-attributes: preserve_client_ip.enabled=false
+spec:
+  type: LoadBalancer
+  loadBalancerClass: service.k8s.aws/nlb
+  loadBalancerSourceRanges:
+    - 10.40.0.0/16 # the k3s VPC
+  selector:
+    cnpg.io/cluster: storefront-db
+    cnpg.io/instanceRole: primary
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+      protocol: TCP
+---
+# The NLB's three addresses, on 5432 only: its forwarded connections and its health checks.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: storefront-db-cross-cluster
+  namespace: storefront
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: storefront-db
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - ipBlock: { cidr: 10.50.63.250/32 }
+        - ipBlock: { cidr: 10.50.95.250/32 }
+        - ipBlock: { cidr: 10.50.127.250/32 }
+      ports:
+        - { protocol: TCP, port: 5432 }

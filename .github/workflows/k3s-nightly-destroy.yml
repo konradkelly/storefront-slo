@@ -90,6 +90,12 @@ jobs:
           path: grafana-snapshots/
           if-no-files-found: ignore
           retention-days: 90
+      # The k3s-EKS peering first, or the VPC can't be deleted (2026-11-28: DependencyViolation on both VPCs).
+      # scripts/k3s-down.sh does the same; the EKS job below runs it too, through eks-down.sh, and whichever comes
+      # second finds nothing to remove.
+      - name: Remove the VPC peering
+        working-directory: .
+        run: bash scripts/peering-down.sh
       - name: Destroy
         run: terraform destroy -input=false -auto-approve
 

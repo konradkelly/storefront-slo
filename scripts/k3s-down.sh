@@ -7,6 +7,8 @@
 # Also run nightly by .github/workflows/k3s-nightly-destroy.yml, with the same Terraform commands.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# The VPC peering first (slice 5): it needs both VPCs, and neither should go while it still points at them.
+bash scripts/peering-down.sh
 
 tf() { terraform -chdir=terraform/aws/k3s "$@"; }
 account=$(aws sts get-caller-identity --query Account --output text)
