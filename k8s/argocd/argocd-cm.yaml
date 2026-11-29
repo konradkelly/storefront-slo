@@ -30,3 +30,54 @@ data:
   # reads (alertmanager/, grafana/dashboards/). Kustomize refuses files outside the kustomization's directory unless
   # told otherwise.
   kustomize.buildOptions: --load-restrictor LoadRestrictionsNone
+  # Argo CD's default list (install.yaml, v3.5.4 in scripts/argocd-up.sh) minus EndpointSlice. By default Argo CD
+  # ignores EndpointSlices, so it never applied the one that gives the k3s Service storefront-db-eks its addresses
+  # (k8s/overlays/k3s/db-primary.yaml): the Service synced, but had nowhere to send traffic. The cost is Argo CD
+  # watching every EndpointSlice, which is small at this size. Re-copy the list when upgrading Argo CD.
+  resource.exclusions: |
+    - apiGroups:
+      - ''
+      kinds:
+      - Endpoints
+    - apiGroups:
+      - coordination.k8s.io
+      kinds:
+      - Lease
+    - apiGroups:
+      - authentication.k8s.io
+      - authorization.k8s.io
+      kinds:
+      - SelfSubjectReview
+      - TokenReview
+      - LocalSubjectAccessReview
+      - SelfSubjectAccessReview
+      - SelfSubjectRulesReview
+      - SubjectAccessReview
+    - apiGroups:
+      - certificates.k8s.io
+      kinds:
+      - CertificateSigningRequest
+    - apiGroups:
+      - cert-manager.io
+      kinds:
+      - CertificateRequest
+    - apiGroups:
+      - cilium.io
+      kinds:
+      - CiliumIdentity
+      - CiliumEndpoint
+      - CiliumEndpointSlice
+    - apiGroups:
+      - kyverno.io
+      - reports.kyverno.io
+      - wgpolicyk8s.io
+      kinds:
+      - PolicyReport
+      - ClusterPolicyReport
+      - EphemeralReport
+      - ClusterEphemeralReport
+      - AdmissionReport
+      - ClusterAdmissionReport
+      - BackgroundScanReport
+      - ClusterBackgroundScanReport
+      - UpdateRequest

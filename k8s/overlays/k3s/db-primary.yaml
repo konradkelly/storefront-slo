@@ -43,8 +43,11 @@ ports:
     protocol: TCP
 endpoints:
   - addresses: ["10.50.63.250"]
+    conditions: {ready: true}
   - addresses: ["10.50.95.250"]
+    conditions: {ready: true}
   - addresses: ["10.50.127.250"]
+    conditions: {ready: true}
 ---
 # The app may reach those three addresses on 5432 (the base policy only allows this cluster's database pods).
 apiVersion: networking.k8s.io/v1
