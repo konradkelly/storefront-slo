@@ -95,8 +95,18 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Layers cached in the Actions cache, so `mvn dependency:go-offline` only reaches Maven Central when pom.xml
+      # changes. Uncached, every run downloaded everything, and Central rate-limits GitHub's shared runner addresses
+      # (429 Too Many Requests: 2026-11-26, and twice in a row on 2026-11-29).
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build smoke-test image
-        run: docker build --tag storefront-api:ci app
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: app
+          tags: storefront-api:ci
+          load: true # into the runner's Docker, where scripts/ci-smoke.sh loads it into kind
+          cache-from: type=gha,scope=smoke
+          cache-to: type=gha,scope=smoke,mode=max
       - uses: helm/kind-action@1544676c07bb3570fcb70166beaa07c4528fd4aa # v1.15.1
         with:
           version: v0.33.0
