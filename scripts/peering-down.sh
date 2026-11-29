@@ -22,4 +22,5 @@ for pcx in $(aws ec2 describe-vpc-peering-connections --filters Name=tag:Name,Va
     Name=status-code,Values=active,pending-acceptance --query 'VpcPeeringConnections[].VpcPeeringConnectionId' --output text); do
   aws ec2 delete-vpc-peering-connection --vpc-peering-connection-id "$pcx" >/dev/null && echo "deleted $pcx"
 done
-for r in $(tf state list); do tf state rm "$r" >/dev/null; done
+# With a lock timeout: the other down script may be running this at the same time (2026-11-28, the state lock).
+for r in $(tf state list); do tf state rm -lock-timeout=10m "$r" >/dev/null; done
