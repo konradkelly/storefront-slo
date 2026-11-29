@@ -19,6 +19,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 tf() { terraform -chdir=terraform/aws/eks "$@"; }
+# The VPC peering first (slice 5): it needs both VPCs, and neither should go while it still points at them.
+bash scripts/peering-down.sh
 account=$(aws sts get-caller-identity --query Account --output text)
 tf init -input=false -reconfigure -backend-config="bucket=storefront-pulse-tfstate-$account" >/dev/null
 if ! tf state list 2>/dev/null | grep -q .; then

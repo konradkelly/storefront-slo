@@ -1,0 +1,15 @@
+# The app connects through storefront-db-primary (db-primary.yaml), not straight to storefront-db-rw, so the cutover
+# can point it at the EKS database without changing the Deployment (which would start a canary release).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: storefront-api
+  namespace: storefront
+spec:
+  template:
+    spec:
+      containers:
+        - name: storefront-api
+          env:
+            - name: DB_URL
+              value: jdbc:postgresql://storefront-db-primary:5432/storefront

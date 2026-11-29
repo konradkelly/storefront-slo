@@ -20,8 +20,10 @@
 # alone (scripts/argocd-up.sh), so the override survives Argo CD and reruns of make up/eks-up, and the soak drill
 # removes only its own patch from the list. Deleting the storefront Application would drop it.
 #
-# The app's traffic doesn't move: each cluster's app uses its own database, so the old side's writes fail from step 2
-# on. Moving traffic is the cutover's DNS step (slice 5).
+# The k3s app follows the primary (slice 5): its storefront-db-primary alias is pointed at the new primary just before
+# the demotion, over the VPC peering when that's EKS (scripts/peering-up.sh, checked first). The EKS app always uses
+# its own database, so EKS should get traffic only while its database is the primary: switch to EKS before DNS moves
+# any traffic there, and move it all back to k3s before switching back (docs/eks.md, "The cutover").
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -92,6 +94,32 @@ print(json.dumps({"metadata": {"resourceVersion": app["metadata"]["resourceVersi
 }
 spec_primary() { kc "$1" -n storefront get cluster storefront-db -o jsonpath='{.spec.replica.primary}'; }
 
+# point_k3s_app <eks|k3s>: which database the k3s app's storefront-db-primary alias names (k8s/overlays/k3s/
+# db-primary.yaml). Its own patch in the same list; "k3s" is what git says, so it just removes the patch.
+point_k3s_app() {
+  local target=$1 body
+  body=$(kc k3s -n argocd get application storefront -o json | python -c '
+import json, sys
+app, target = json.load(sys.stdin), sys.argv[1]
+patches = [p for p in (app["spec"]["source"].get("kustomize") or {}).get("patches") or []
+           if p.get("target", {}).get("name") != "storefront-db-primary"]
+if target == "eks":
+    patches.append({"target": {"kind": "Service", "name": "storefront-db-primary"}, "patch": json.dumps(
+        [{"op": "replace", "path": "/spec/externalName", "value": "storefront-db-eks.storefront.svc.cluster.local"}])})
+print(json.dumps({"metadata": {"resourceVersion": app["metadata"]["resourceVersion"]},
+                  "spec": {"source": {"kustomize": {"patches": patches} if patches else None}}}))
+' "$target")
+  kc k3s -n argocd patch application storefront --type merge -p "$body" >/dev/null
+}
+k3s_alias() { kc k3s -n storefront get service storefront-db-primary -o jsonpath='{.spec.externalName}'; }
+k3s_alias_is() { [ "$(k3s_alias)" = "$1" ]; }
+# Whether the k3s app can open a TCP connection to the EKS database's NLB, over the peering.
+k3s_reaches_eks() {
+  local p
+  p=$(kc k3s -n storefront get pods -l app=storefront-api --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')
+  kc k3s -n storefront exec "$p" -- curl -sv --max-time 5 telnet://storefront-db-eks:5432 </dev/null 2>&1 | grep -q 'Connected to'
+}
+
 say "Checking: $from is the primary, $to its replica"
 for c in k3s eks; do
   kc "$c" -n storefront get cluster storefront-db >/dev/null || { echo "No database on $c" >&2; exit 1; }
@@ -103,13 +131,27 @@ for c in "$from" "$to"; do
   echo "   $c: $(kc "$c" -n storefront get cluster storefront-db -o jsonpath='{.status.phase}'), primary pod $(pod "$c")"
 done
 
+if [ "$to" = eks ]; then
+  # The k3s app keeps the traffic, and from the demotion on it can only write to EKS's database.
+  k3s_reaches_eks || { echo "The k3s app can't reach the EKS database over the peering: run bash scripts/peering-up.sh" >&2; exit 1; }
+  echo "   the k3s app reaches the EKS database over the peering"
+fi
+
 say "Letting $to catch up before writes stop"
 lsn=$(sql "$from" 'select pg_current_wal_lsn()')
 sql "$from" 'select pg_switch_wal()' >/dev/null
 wait_for 900 "$to replayed past $lsn from the archive" replayed_past "$to" "$lsn"
 
-say "Demoting $from: writes stop here"
+say "Pointing the k3s app at $to's database: writes start failing here"
+# Before the demotion, not after: connections the app opens from here on go to $to, which takes writes once
+# promoted. Any opened to $from before the alias changed (DNS caches) still write there until the demotion, which
+# keeps everything they wrote, then closes them.
 stopped=$(now)
+point_k3s_app "$to"
+if [ "$to" = eks ]; then alias=storefront-db-eks.storefront.svc.cluster.local; else alias=storefront-db-rw.storefront.svc.cluster.local; fi
+wait_for 120 "the k3s app's alias names $alias" k3s_alias_is "$alias"
+
+say "Demoting $from"
 override "$from" "$to"
 wait_for 300 "$from's demotion token" has_token "$from"
 token=$(demotion_token "$from")
@@ -165,4 +207,9 @@ wait_for 900 "$from replayed past $lsn from $to's archive" replayed_past "$from"
 echo "   $to writes timeline $(timeline "$to")"
 
 say "Done: $to's database is the primary, and $from's replays it"
-echo "The app on $from now gets errors on every write. Switch back: bash scripts/db-switchover.sh $from"
+if [ "$to" = eks ]; then
+  echo "The k3s app writes to EKS's database over the peering. The EKS app may now get traffic (DNS)."
+else
+  echo "The k3s app writes to its own database again. The EKS app's writes fail: it should get no traffic."
+fi
+echo "Switch back: bash scripts/db-switchover.sh $from"
