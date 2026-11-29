@@ -30,10 +30,13 @@ data:
   # reads (alertmanager/, grafana/dashboards/). Kustomize refuses files outside the kustomization's directory unless
   # told otherwise.
   kustomize.buildOptions: --load-restrictor LoadRestrictionsNone
-  # Argo CD's default list (install.yaml, v3.5.4 in scripts/argocd-up.sh) minus EndpointSlice. By default Argo CD
-  # ignores EndpointSlices, so it never applied the one that gives the k3s Service storefront-db-eks its addresses
-  # (k8s/overlays/k3s/db-primary.yaml): the Service synced, but had nowhere to send traffic. The cost is Argo CD
-  # watching every EndpointSlice, which is small at this size. Re-copy the list when upgrading Argo CD.
+  # A copy of Argo CD's default list, which replaces it: install.yaml (v3.5.4, scripts/argocd-up.sh) writes the
+  # default into this key, and the merge patch swaps the whole string for this one, so every entry has to be here.
+  # The only change is EndpointSlice: the upstream entry crossed groups '' and discovery.k8s.io with kinds Endpoints
+  # and EndpointSlice; this one keeps only '' and Endpoints. By default Argo CD ignores EndpointSlices, so it never
+  # applied the one that gives the k3s Service storefront-db-eks its addresses (k8s/overlays/k3s/db-primary.yaml):
+  # the Service synced, but had nowhere to send traffic. The cost is Argo CD watching every EndpointSlice, which is
+  # small at this size. A copy doesn't follow upgrades: re-copy the list when upgrading Argo CD.
   resource.exclusions: |
     - apiGroups:
       - ''
