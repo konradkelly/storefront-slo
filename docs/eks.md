@@ -14,7 +14,7 @@ run myself"). It's being built in slices, each working before the next
    (below).*
 5. **The cutover**: VPC peering so the k3s app writes to whichever database is the primary, the database
    switched first, then traffic through weighted DNS (10% → 50% → 100%) on `storefront-slo.click`, then the
-   zone-failure experiment. *The peering and the database path are written, not yet applied.*
+   zone-failure experiment. *The peering and the database path: checked on 2026-11-28.*
 
 ```
 terraform/aws/bootstrap   once: state and backup buckets, budget, the CI role (now also allowed to destroy EKS)
@@ -228,6 +228,19 @@ its database is the primary:
   new primary, and the ones still open to the old one close when it's demoted, after it has kept what they wrote.
   Repointing the alias doesn't change the Deployment, so it doesn't start a canary release.
 - **Checks:** before switching to EKS, the script checks that the k3s app reaches the EKS database over the peering.
+
+**Checked on 2026-11-28**, four switchovers (to EKS and back, twice). Writes stopped for 44, 37, 34 and 38 s, against
+29-34 s in slice 3: repointing the alias adds 6-7 s. Every row matched on both sides each time. After each switch to
+EKS, a cart item POSTed to the **k3s** storefront (HTTP 201) was in EKS's database, and the k3s replica had it within
+seconds; after each switch back, k3s wrote locally again. Three things broke on the way, all fixed:
+- Argo CD ignores EndpointSlices by default (`resource.exclusions` in its install), so the k3s Service for the EKS
+  database synced with no addresses. [k8s/argocd/argocd-cm.yaml](../k8s/argocd/argocd-cm.yaml) now pins the default
+  list without EndpointSlice.
+- The script requested the post-switchover base backup before CloudNativePG's restart of the new primary, and the
+  backup failed with "the database system is shutting down". It now waits for that restart first, and stops at once
+  if a backup fails.
+- Argo CD writes the Application's status every few seconds, so the script's patches, which carry the
+  resourceVersion they read, sometimes got 409 Conflict. They now read again and retry.
 
 Still to build: the domain's DNS records (weighted, Route 53), the traffic ramp with both clusters' SLO dashboards,
 and the zone-failure experiment.

@@ -708,8 +708,9 @@ Details are in [eks.md](eks.md).
       - **the domain:** `storefront-slo.click`, registered in Route 53 on 2026-11-28 ($3/year; the hosted zone is
         $0.50/month).
 
-      Written, not yet applied: the peering stack, the database's internal NLB and the k3s app's
-      `storefront-db-primary` alias ([eks.md](eks.md#the-cutover-slice-5)). Still to build: DNS and the traffic ramp.
+      Checked on 2026-11-28: the peering stack, the database's internal NLB and the k3s app's
+      `storefront-db-primary` alias ([eks.md](eks.md#the-cutover-slice-5)). After a switchover to EKS the k3s app
+      wrote to EKS's database; writes stopped for 34-44 s per switchover. Still to build: DNS and the traffic ramp.
 
       This replaces the earlier plan, which shifted traffic with weighted DNS while each app wrote only to its own
       database.

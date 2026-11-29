@@ -62,7 +62,9 @@ is_primary() { [ "$(in_recovery "$1")" = f ]; }
 is_replica() { [ "$(in_recovery "$1")" = t ]; }
 demotion_token() { kc "$1" -n storefront get cluster storefront-db -o jsonpath='{.status.demotionToken}'; }
 has_token() { [ -n "$(demotion_token "$1")" ]; }
-backup_done() { [ "$(kc "$1" -n storefront get backup "$2" -o jsonpath='{.status.phase}')" = completed ]; }
+backup_phase() { kc "$1" -n storefront get backup "$2" -o jsonpath='{.status.phase}'; }
+started_at() { sql "$1" 'select extract(epoch from pg_postmaster_start_time())::int'; }
+restarted_since() { local t; t=$(started_at "$1") && [ "$t" -gt "$2" ]; }
 timeline() { sql "$1" "select ('x' || substr(pg_walfile_name(pg_current_wal_lsn()), 1, 8))::bit(32)::int"; }
 
 # Every row of every table, hashed, so equal means the same data, not only the same counts.
@@ -74,8 +76,26 @@ fingerprint() {
           union all select 'o' || t::text from orders t union all select 'l' || t::text from order_lines t) s(x))"
 }
 
+# Both patches below send the resourceVersion they read, so neither overwrites a change made in between. Argo CD
+# writes the Application's status every few seconds, though, so a patch can lose that race (409 Conflict, seen on
+# 2026-11-28). Then read it again and retry; anything else is a real error.
+err=$(mktemp)
+trap 'rm -f "$err"' EXIT
+retry_conflicts() {
+  local i
+  for i in 1 2 3 4 5 6; do
+    "$@" && return 0
+    grep -q Conflict "$err" || { cat "$err" >&2; return 1; }
+    sleep 2
+  done
+  cat "$err" >&2
+  return 1
+}
+override() { retry_conflicts override_once "$@"; }
+point_k3s_app() { retry_conflicts point_k3s_app_once "$@"; }
+
 # override <cluster> <primary> [token]: sets this tool's patch on the Cluster; none at all when it matches git.
-override() {
+override_once() {
   local c=$1 primary=$2 token=${3:-} body
   body=$(kc "$c" -n argocd get application storefront -o json | python -c '
 import json, sys
@@ -90,13 +110,13 @@ if primary != git_primary or token:
 print(json.dumps({"metadata": {"resourceVersion": app["metadata"]["resourceVersion"]},
                   "spec": {"source": {"kustomize": {"patches": patches} if patches else None}}}))
 ' "$primary" "$token" "$git_primary")
-  kc "$c" -n argocd patch application storefront --type merge -p "$body" >/dev/null
+  kc "$c" -n argocd patch application storefront --type merge -p "$body" >/dev/null 2>"$err"
 }
 spec_primary() { kc "$1" -n storefront get cluster storefront-db -o jsonpath='{.spec.replica.primary}'; }
 
 # point_k3s_app <eks|k3s>: which database the k3s app's storefront-db-primary alias names (k8s/overlays/k3s/
 # db-primary.yaml). Its own patch in the same list; "k3s" is what git says, so it just removes the patch.
-point_k3s_app() {
+point_k3s_app_once() {
   local target=$1 body
   body=$(kc k3s -n argocd get application storefront -o json | python -c '
 import json, sys
@@ -109,7 +129,7 @@ if target == "eks":
 print(json.dumps({"metadata": {"resourceVersion": app["metadata"]["resourceVersion"]},
                   "spec": {"source": {"kustomize": {"patches": patches} if patches else None}}}))
 ' "$target")
-  kc k3s -n argocd patch application storefront --type merge -p "$body" >/dev/null
+  kc k3s -n argocd patch application storefront --type merge -p "$body" >/dev/null 2>"$err"
 }
 k3s_alias() { kc k3s -n storefront get service storefront-db-primary -o jsonpath='{.spec.externalName}'; }
 k3s_alias_is() { [ "$(k3s_alias)" = "$1" ]; }
@@ -117,7 +137,10 @@ k3s_alias_is() { [ "$(k3s_alias)" = "$1" ]; }
 k3s_reaches_eks() {
   local p
   p=$(kc k3s -n storefront get pods -l app=storefront-api --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')
-  kc k3s -n storefront exec "$p" -- curl -sv --max-time 5 telnet://storefront-db-eks:5432 </dev/null 2>&1 | grep -q 'Connected to'
+  # Captured before grepping: curl's telnet:// exits non-zero even after it connects, which pipefail would report.
+  local out
+  out=$(kc k3s -n storefront exec "$p" -- curl -sv --max-time 5 telnet://storefront-db-eks:5432 </dev/null 2>&1) || true
+  grep -q 'Connected to' <<<"$out"
 }
 
 say "Checking: $from is the primary, $to its replica"
@@ -164,6 +187,7 @@ say "Promoting $to with the token"
 override "$to" "$to" "$token"
 wait_for 900 "$to promoted" is_primary "$to"
 echo "   writes stopped for $(($(now) - stopped))s"
+promoted_start=$(started_at "$to")
 after=$(fingerprint "$to")
 echo "   $to after promotion: $after"
 if [ "$before" != "$after" ]; then
@@ -176,6 +200,17 @@ echo "   same data on both sides"
 sql "$to" 'select txid_current()' >/dev/null && echo "   $to accepts writes"
 # The token is only read at promotion. Keep `primary` (or nothing, when it's what git says).
 override "$to" "$to"
+
+say "Waiting for CloudNativePG to restart $to's new primary"
+# It restarts it once after promotion (2026-11-25: 50 s after; 2026-11-28: about 40 s), and a backup requested
+# before that fails with "the database system is shutting down". If no restart comes in 180 s, carry on.
+t0=$(now)
+until restarted_since "$to" "$promoted_start" 2>/dev/null; do
+  [ $(($(now) - t0)) -ge 180 ] && { echo "   no restart in 180s"; break; }
+  sleep 5
+done
+wait_for 300 "$to accepting connections" is_primary "$to"
+echo "   $to is up as the primary"
 
 say "A base backup on $to's new timeline"
 # The archive's newest base backup is what a restore starts from (make up on k3s, make eks-up), and it should be on
@@ -195,12 +230,17 @@ spec:
   pluginConfiguration:
     name: barman-cloud.cloudnative-pg.io
 EOF
-wait_for 900 "backup $backup completed" backup_done "$to" "$backup"
+t0=$(now)
+until [ "$(backup_phase "$to" "$backup" 2>/dev/null)" = completed ]; do
+  if [ "$(backup_phase "$to" "$backup" 2>/dev/null)" = failed ]; then
+    echo "Backup $backup failed: kubectl --context $to-storefront -n storefront describe backup $backup" >&2
+    exit 1
+  fi
+  [ $(($(now) - t0)) -ge 900 ] && { echo "Gave up after 900s waiting for backup $backup" >&2; exit 1; }
+  sleep 5
+done
 
 say "Checking $from now follows $to"
-# CloudNativePG restarts the new primary once, a few seconds after promotion (2026-11-25: 50 s after).
-sleep 30
-wait_for 300 "$to accepting connections" is_primary "$to"
 lsn=$(sql "$to" 'select pg_current_wal_lsn()')
 sql "$to" 'select pg_switch_wal()' >/dev/null
 wait_for 900 "$from replayed past $lsn from $to's archive" replayed_past "$from" "$lsn"
