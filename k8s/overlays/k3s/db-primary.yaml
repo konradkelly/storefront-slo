@@ -19,6 +19,8 @@ kind: Service
 metadata:
   name: storefront-db-eks
   namespace: storefront
+  annotations:
+    ignore-check.kube-linter.io/dangling-service: "No selector on purpose: its EndpointSlice lists the EKS NLB's addresses."
 spec:
   ports:
     - name: postgres

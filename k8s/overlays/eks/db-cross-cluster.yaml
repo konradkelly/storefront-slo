@@ -15,6 +15,7 @@ metadata:
   name: storefront-db-cross-cluster
   namespace: storefront
   annotations:
+    ignore-check.kube-linter.io/dangling-service: "Its pods are CloudNativePG's, made at runtime, not in these manifests."
     service.beta.kubernetes.io/aws-load-balancer-scheme: internal
     service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
     service.beta.kubernetes.io/aws-load-balancer-private-ipv4-addresses: 10.50.63.250, 10.50.95.250, 10.50.127.250
