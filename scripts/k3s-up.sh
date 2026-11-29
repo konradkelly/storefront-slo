@@ -26,6 +26,19 @@ bucket="storefront-k3s-backups-$account"
 aws s3api head-bucket --bucket "$bucket" 2>/dev/null || {
   echo "No bucket $bucket: apply terraform/aws/bootstrap first (docs/k3s.md)"; exit 1; }
 tf init -input=false -reconfigure -backend-config="bucket=storefront-pulse-tfstate-$account" >/dev/null
+# After the cutover (slice 5) EKS's database is the primary and EKS has traffic. A new k3s would restore its own
+# archive, which stopped when EKS took over, as a second primary, and its DNS record starts at weight 100: half the
+# traffic would write to a stale copy. A rerun on a running k3s is fine.
+if ! tf state list 2>/dev/null | grep -qx aws_instance.server; then
+  source scripts/lib/cutover.sh # dns_weight
+  eks_weight=$(dns_weight eks)
+  case "$eks_weight" in
+    0|none) ;;
+    *) echo "EKS has DNS weight $eks_weight on $DOMAIN_NAME, so its database is the primary. A new k3s would be a" >&2
+       echo "second one. Starting k3s as EKS's replica isn't scripted (docs/eks.md, \"The traffic ramp\")." >&2
+       exit 1 ;;
+  esac
+fi
 my_ip=$(curl -sf https://checkip.amazonaws.com | tr -d '[:space:]')
 echo "Kubernetes API and HTTP open to $my_ip/32 only"
 # A tfvars file instead of -var: Git Bash would rewrite a "/32" argument as a Windows path.
@@ -147,6 +160,7 @@ DOMAIN="$server_ip.sslip.io" GRAFANA_CLOUD_URL="$gc_url" STOREFRONT_PATH="$store
 
 step "done"
 echo "Storefront:    http://$server_ip/products"
+echo "By name:       http://$(tf output -raw domain)/products   (weighted DNS, shared with EKS: scripts/traffic-ramp.sh)"
 echo "Grafana:       http://grafana.$server_ip.sslip.io   (admin/admin; reachable from $my_ip only)"
 echo "Prometheus:    http://prometheus.$server_ip.sslip.io"
 echo "Alertmanager:  http://alertmanager.$server_ip.sslip.io"

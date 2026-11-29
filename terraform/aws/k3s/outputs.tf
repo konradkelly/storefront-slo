@@ -27,3 +27,8 @@ output "backup_secret_access_key" {
   value     = aws_iam_access_key.backup.secret
   sensitive = true
 }
+
+output "domain" {
+  value       = var.domain
+  description = "The storefront's public name (dns.tf), shared with the other cluster through weighted records."
+}

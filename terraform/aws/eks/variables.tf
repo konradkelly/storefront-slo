@@ -66,3 +66,12 @@ variable "vpc_cidr" {
   default     = "10.50.0.0/16"
   description = "Not 10.40.0.0/16 (k3s), so the two VPCs could be peered during the cutover."
 }
+
+variable "domain" {
+  type        = string
+  default     = "storefront-slo.click"
+  description = <<-EOT
+    The storefront's public name, a Route 53 hosted zone in this account (registered 2026-11-28). This stack adds
+    its weighted A record to it (dns.tf). Empty: no record.
+  EOT
+}

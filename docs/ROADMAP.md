@@ -710,7 +710,12 @@ Details are in [eks.md](eks.md).
 
       Checked on 2026-11-28: the peering stack, the database's internal NLB and the k3s app's
       `storefront-db-primary` alias ([eks.md](eks.md#the-cutover-slice-5)). After a switchover to EKS the k3s app
-      wrote to EKS's database; writes stopped for 34-44 s per switchover. Still to build: DNS and the traffic ramp.
+      wrote to EKS's database; writes stopped for 34-44 s per switchover.
+
+      Built, not yet run on AWS ([eks.md](eks.md#the-traffic-ramp)): a weighted A record per cluster on the
+      domain, each owned by its cluster's Terraform stack, and `make ramp`. The ramp holds each step for 10 minutes
+      and rolls back to k3s on a page from either cluster. It and `db-switchover.sh` refuse to run in the wrong
+      order.
 
       This replaces the earlier plan, which shifted traffic with weighted DNS while each app wrote only to its own
       database.

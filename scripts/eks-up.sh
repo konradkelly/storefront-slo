@@ -93,6 +93,7 @@ DOMAIN="$nlb_ip.sslip.io" GRAFANA_CLOUD_URL="$gc_url" VPC_ID="$(tf output -raw v
 
 step "done"
 echo "Storefront:    http://$nlb_ip/products   (the NLB can take 2-3 minutes after Argo CD to register Envoy)"
+echo "By name:       http://$(tf output -raw domain)/products   (EKS's DNS weight starts at 0: scripts/traffic-ramp.sh)"
 echo "Grafana:       http://grafana.$nlb_ip.sslip.io   (admin/admin; reachable from $my_ip only)"
 echo "Prometheus:    http://prometheus.$nlb_ip.sslip.io"
 echo "Alertmanager:  http://alertmanager.$nlb_ip.sslip.io"

@@ -34,3 +34,8 @@ output "db_nlb_private_ips" {
   value       = [for r in aws_ec2_subnet_cidr_reservation.fixed : cidrhost(r.cidr_block, 10)]
   description = "The database NLB's addresses (x.x.x.250), which k8s/overlays/k3s and k8s/overlays/eks name."
 }
+
+output "domain" {
+  value       = var.domain
+  description = "The storefront's public name (dns.tf), shared with the other cluster through weighted records."
+}

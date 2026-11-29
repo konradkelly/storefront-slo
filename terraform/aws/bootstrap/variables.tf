@@ -29,3 +29,9 @@ variable "create_github_oidc_provider" {
   default     = false
   description = "false when the account already has GitHub's OIDC provider (one per account)."
 }
+
+variable "domain" {
+  type        = string
+  default     = "storefront-slo.click"
+  description = "The storefront's Route 53 hosted zone. The CI role may delete the stacks' A records on this name."
+}

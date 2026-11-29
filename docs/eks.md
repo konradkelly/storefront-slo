@@ -14,7 +14,8 @@ run myself"). It's being built in slices, each working before the next
    (below).*
 5. **The cutover**: VPC peering so the k3s app writes to whichever database is the primary, the database
    switched first, then traffic through weighted DNS (10% → 50% → 100%) on `storefront-slo.click`, then the
-   zone-failure experiment. *The peering and the database path: checked on 2026-11-28.*
+   zone-failure experiment. *The peering and the database path: checked on 2026-11-28. The DNS records and the
+   ramp: built, not yet run.*
 
 ```
 terraform/aws/bootstrap   once: state and backup buckets, budget, the CI role (now also allowed to destroy EKS)
@@ -38,6 +39,7 @@ make up          # k3s first, once: the EKS database is restored from k3s's arch
 make eks-up      # the cluster (15-20 minutes), then Argo CD installs the platform (10-30 more)
 make peering-up  # peer the two VPCs, so the k3s app can write to the EKS database (the cutover)
 bash scripts/db-switchover.sh eks   # make the EKS database the primary; `... k3s` switches back
+make ramp        # then move traffic to EKS by DNS weight (below, "The traffic ramp")
 make eks-down    # about 15 minutes
 make eks-plan    # what would change, without changing it
 bash scripts/netpol-check.sh eks   # the NetworkPolicies, enforced by the VPC CNI, and the Gateway through the NLB
@@ -67,6 +69,9 @@ as k3s, and `make keep HOURS=…` keeps both.
 | The NLB's 3 Elastic IPs | $0.015/hr |
 | Postgres's 2 × 1 GiB gp3 volumes | under $0.001/hr |
 | **Total** | **about $0.35/hr, $8.50/day** |
+
+The domain costs whether or not anything is up: the `.click` registration ($3/year) and its hosted zone
+($0.50/month). Lookups are $0.40 per million, which a ramp doesn't come near.
 
 That's about $0.14/hr more than k3s ($0.19/hr). The control plane costs about what the k3s server did. Most of the
 difference is the NAT gateway and the load balancer, the two things that replace the server's public IP.
@@ -242,8 +247,54 @@ seconds; after each switch back, k3s wrote locally again. Three things broke on 
 - Argo CD writes the Application's status every few seconds, so the script's patches, which carry the
   resourceVersion they read, sometimes got 409 Conflict. They now read again and retry.
 
-Still to build: the domain's DNS records (weighted, Route 53), the traffic ramp with both clusters' SLO dashboards,
-and the zone-failure experiment.
+### The traffic ramp
+
+`storefront-slo.click` has one weighted A record per cluster, and Route 53 answers each lookup with one of them, in
+proportion to their weights:
+
+| Record | Points at | Made by | Weight when made |
+|--------|-----------|---------|------------------|
+| `k3s` | the server's Elastic IP | `terraform/aws/k3s/dns.tf` | 100 |
+| `eks` | the NLB's three Elastic IPs | `terraform/aws/eks/dns.tf` | 0 |
+
+- **Each record lives in its cluster's stack**, so it goes when the address it names is released, nightly destroy
+  included. A record left behind would send the name to an IP that AWS gives someone else next. The nightly role may
+  only delete A records on this one name (`terraform/aws/bootstrap`).
+- **Terraform sets the weight once**; [scripts/traffic-ramp.sh](../scripts/traffic-ramp.sh) owns it after that
+  (`ignore_changes`), so rerunning `make up` mid-ramp doesn't move traffic back.
+- **TTL 10 s.** The load balancers admit only your IP, so the only client is k6 on your machine, behind one
+  resolver. It gets one answer per TTL: a 10-minute step makes about 60 lookups, so the split it gets is close to
+  the weight, though not exact. k6 needs `DNS_TTL=10s` to look the name up again (by default it caches for 5 minutes)
+  and to open new connections each session, because a kept-alive connection never moves.
+- **No Route 53 health checks.** AWS's checkers would need the load balancers opened to their address ranges, and
+  the ramp watches each cluster's SLOs, which says more than a TCP check. So DNS doesn't fail over on its own.
+
+`make ramp` (`bash scripts/traffic-ramp.sh`) runs 10% → 50% → 100% to EKS, holding each step for `HOLD_MINUTES`
+(default 10). Every minute it prints each cluster's requests per second, its failed and slow checkout ratios, and the
+share that actually reached EKS. If either cluster pages (a `Storefront*` alert with `severity: page`), or a cluster's
+Prometheus doesn't answer for 3 minutes, the ramp sends everything back to k3s and stops. Before and after, it prints
+both clusters' 28-day error budgets: the cutover's cost, for its review. `PERCENT=n` sets one step without holding;
+`PERCENT=0` is the rollback.
+
+The two halves check each other, so they can't run in the wrong order:
+- the ramp won't give EKS any weight until EKS's database is the primary and the k3s app writes to it;
+- `db-switchover.sh k3s` won't start while EKS has any weight;
+- a *new* k3s won't start while EKS has weight. It would restore its own archive, which stopped when EKS took over,
+  as a second primary, with a record at weight 100. Starting k3s as EKS's replica isn't scripted.
+
+The ramp warns if `K3S_KEEP_UNTIL` isn't set: tonight's destroy would take EKS's database while it's the primary, and
+k3s's next restore misses everything it wrote. The cutover runs with `make keep HOURS=30`.
+
+```bash
+make keep HOURS=30
+bash scripts/db-switchover.sh eks       # the database first; traffic still all on k3s
+MSYS_NO_PATHCONV=1 docker run --rm -e BASE_URL=http://storefront-slo.click -e DNS_TTL=10s -e DURATION=60m \
+  -v "$(cygpath -w "$PWD/loadtest"):/scripts:ro" grafana/k6:2.3.0 run /scripts/checkout.js   # in its own terminal
+make ramp                               # 10 -> 50 -> 100, about 30 minutes
+# rollback: make ramp PERCENT=0, then bash scripts/db-switchover.sh k3s
+```
+
+Still to do: run the ramp on AWS, and the zone-failure experiment.
 
 ## What `make eks-down` cleans up
 

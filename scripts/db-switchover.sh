@@ -23,7 +23,8 @@
 # The k3s app follows the primary (slice 5): its storefront-db-primary alias is pointed at the new primary just before
 # the demotion, over the VPC peering when that's EKS (scripts/peering-up.sh, checked first). The EKS app always uses
 # its own database, so EKS should get traffic only while its database is the primary: switch to EKS before DNS moves
-# any traffic there, and move it all back to k3s before switching back (docs/eks.md, "The cutover").
+# any traffic there (scripts/traffic-ramp.sh checks), and move it all back to k3s before switching back (checked
+# here: EKS's DNS weight must be 0). docs/eks.md, "The cutover".
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -34,16 +35,8 @@ case "$to" in
   *) echo "usage: $0 eks|k3s   (the cluster whose database becomes the primary)" >&2; exit 2 ;;
 esac
 git_primary=k3s # what both overlays say
+source scripts/lib/cutover.sh # kc, pod, sql, in_recovery, is_primary, k3s_alias, dns_weight
 
-kc() {
-  local c=$1 f="$HOME/.kube/storefront-$1.yaml"
-  shift
-  command -v cygpath >/dev/null && f=$(cygpath -w "$f")
-  MSYS_NO_PATHCONV=1 kubectl --kubeconfig "$f" --context "$c-storefront" "$@"
-}
-pod() { kc "$1" -n storefront get cluster storefront-db -o jsonpath='{.status.currentPrimary}'; }
-sql() { kc "$1" -n storefront exec "$(pod "$1")" -c postgres -- psql -d storefront -AtXq -c "$2"; }
-in_recovery() { sql "$1" 'select pg_is_in_recovery()'; }
 now() { date +%s; }
 say() { echo "== $(date +%T) $*"; }
 # wait_for <seconds> <description> <command...>: retries the command every 5 s
@@ -58,8 +51,7 @@ wait_for() {
   echo "   $what: $(($(now) - start))s"
 }
 replayed_past() { [ "$(sql "$1" "select pg_last_wal_replay_lsn() >= '$2'::pg_lsn")" = t ]; }
-is_primary() { [ "$(in_recovery "$1")" = f ]; }
-is_replica() { [ "$(in_recovery "$1")" = t ]; }
+is_replica() {[ "$(in_recovery "$1")" = t ]; }
 demotion_token() { kc "$1" -n storefront get cluster storefront-db -o jsonpath='{.status.demotionToken}'; }
 has_token() { [ -n "$(demotion_token "$1")" ]; }
 backup_phase() { kc "$1" -n storefront get backup "$2" -o jsonpath='{.status.phase}'; }
@@ -131,7 +123,6 @@ print(json.dumps({"metadata": {"resourceVersion": app["metadata"]["resourceVersi
 ' "$target")
   kc k3s -n argocd patch application storefront --type merge -p "$body" >/dev/null 2>"$err"
 }
-k3s_alias() { kc k3s -n storefront get service storefront-db-primary -o jsonpath='{.spec.externalName}'; }
 k3s_alias_is() { [ "$(k3s_alias)" = "$1" ]; }
 # Whether the k3s app can open a TCP connection to the EKS database's NLB, over the peering.
 k3s_reaches_eks() {
@@ -158,6 +149,14 @@ if [ "$to" = eks ]; then
   # The k3s app keeps the traffic, and from the demotion on it can only write to EKS's database.
   k3s_reaches_eks || { echo "The k3s app can't reach the EKS database over the peering: run bash scripts/peering-up.sh" >&2; exit 1; }
   echo "   the k3s app reaches the EKS database over the peering"
+else
+  # From the demotion on, the EKS app's writes fail, so no traffic may reach it (scripts/traffic-ramp.sh 0 first).
+  # "none": EKS has no DNS record at all.
+  eks_weight=$(dns_weight eks)
+  case "$eks_weight" in
+    0|none) echo "   EKS gets no traffic (DNS weight $eks_weight)" ;;
+    *) echo "EKS still has DNS weight $eks_weight: move its traffic first (bash scripts/traffic-ramp.sh 0)" >&2; exit 1 ;;
+  esac
 fi
 
 say "Letting $to catch up before writes stop"
@@ -248,7 +247,8 @@ echo "   $to writes timeline $(timeline "$to")"
 
 say "Done: $to's database is the primary, and $from's replays it"
 if [ "$to" = eks ]; then
-  echo "The k3s app writes to EKS's database over the peering. The EKS app may now get traffic (DNS)."
+  echo "The k3s app writes to EKS's database over the peering. The EKS app may now get traffic:"
+  echo "bash scripts/traffic-ramp.sh"
 else
   echo "The k3s app writes to its own database again. The EKS app's writes fail: it should get no traffic."
 fi
