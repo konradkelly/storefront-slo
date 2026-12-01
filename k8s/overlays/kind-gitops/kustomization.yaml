@@ -7,4 +7,4 @@ resources:
 images:
   - name: storefront-api
     newName: ghcr.io/konradkelly/storefront-slo
-    digest: sha256:a91c60c59874093a4649346d25cb51809801556e4074cd3ead0cdabce9fff46d
+    digest: sha256:4ef8cb7f46095f9f8822965fa2578bb9a4469e42e9f3dd092722ebc03e85e176
