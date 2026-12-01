@@ -248,6 +248,44 @@ data "aws_iam_policy_document" "github_k3s" {
     actions   = ["ssm:DescribeParameters", "ssm:GetParameter", "sts:GetCallerIdentity"]
     resources = ["*"] # includes the public AL2023 AMI parameter under /aws/service/
   }
+  # Each stack's weighted A record on the storefront's name (terraform/aws/{k3s,eks}/dns.tf). The destroy finds the
+  # zone, reads the record and deletes it: only DELETE, only A records, only that one name, so CI can't point the
+  # name anywhere. The zone itself (registered by hand, 2026-11-28) isn't in any stack.
+  statement {
+    sid       = "Route53Lookups"
+    actions   = ["route53:ListHostedZones", "route53:ListHostedZonesByName", "route53:GetChange"]
+    resources = ["*"]
+  }
+  statement {
+    sid       = "Route53ReadZone"
+    actions   = ["route53:GetHostedZone", "route53:ListResourceRecordSets", "route53:ListTagsForResource"]
+    resources = [data.aws_route53_zone.storefront.arn]
+  }
+  statement {
+    sid       = "Route53DeleteStorefrontRecords"
+    actions   = ["route53:ChangeResourceRecordSets"]
+    resources = [data.aws_route53_zone.storefront.arn]
+    condition {
+      test     = "ForAllValues:StringEquals"
+      variable = "route53:ChangeResourceRecordSetsActions"
+      values   = ["DELETE"]
+    }
+    condition {
+      test     = "ForAllValues:StringEquals"
+      variable = "route53:ChangeResourceRecordSetsRecordTypes"
+      values   = ["A"]
+    }
+    condition {
+      test     = "ForAllValues:StringEquals"
+      variable = "route53:ChangeResourceRecordSetsNormalizedRecordNames"
+      values   = [var.domain]
+    }
+  }
+}
+
+data "aws_route53_zone" "storefront" {
+  name         = var.domain
+  private_zone = false
 }
 
 resource "aws_iam_role_policy" "github_k3s" {

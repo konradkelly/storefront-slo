@@ -14,10 +14,20 @@ if (!['browse', 'checkout-stress'].includes(PROFILE)) {
   throw new Error(`Unknown PROFILE "${PROFILE}". Use browse or checkout-stress.`);
 }
 
+// DNS_TTL (e.g. 10s), for the EKS traffic ramp (scripts/traffic-ramp.sh) through a name with weighted records: k6
+// caches a lookup for 5 minutes by default and keeps each VU's connections across iterations, so the traffic would
+// never move. With it, k6 looks the name up again once the TTL has passed, picks one of the addresses at random
+// (EKS's record has three), and opens new connections for each session, as a new visitor would.
+const DNS_TTL = __ENV.DNS_TTL;
+
 export const options = {
   vus: Number(__ENV.VUS || 5),
   duration: __ENV.DURATION || '30m',
   tags: { profile: PROFILE },
+  ...(DNS_TTL && {
+    dns: { ttl: DNS_TTL, select: 'random', policy: 'onlyIPv4' },
+    noVUConnectionReuse: true,
+  }),
 };
 
 // 402 (payment failed) and 409 (out of stock) are expected business outcomes, not test errors.

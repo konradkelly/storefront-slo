@@ -3,7 +3,7 @@
 
 SHELL := bash
 
-.PHONY: help up down plan wipe-db keep unkeep kind-up argocd-kind eks-up eks-down eks-plan peering-up peering-down
+.PHONY: help up down plan wipe-db keep unkeep kind-up argocd-kind eks-up eks-down eks-plan peering-up peering-down ramp
 
 help:
 	@echo "make up            k3s on EC2 (Phase 4a): terraform apply, then Argo CD installs the rest. Costs ~\$$0.19/hr."
@@ -19,6 +19,7 @@ help:
 	@echo "make eks-plan      terraform plan for the EKS environment, no changes"
 	@echo "make peering-up    peer the k3s and EKS VPCs, so the k3s app can write to the EKS database (the cutover)"
 	@echo "make peering-down  remove the peering (both down targets do this first)"
+	@echo "make ramp          move traffic to EKS by DNS weight, 10 -> 50 -> 100%, watching both SLOs (PERCENT=n: one step)"
 
 up:
 	bash scripts/k3s-up.sh
@@ -65,3 +66,6 @@ peering-up:
 
 peering-down:
 	bash scripts/peering-down.sh
+
+ramp:
+	bash scripts/traffic-ramp.sh $(PERCENT)
