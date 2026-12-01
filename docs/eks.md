@@ -14,8 +14,8 @@ run myself"). It's being built in slices, each working before the next
    (below).*
 5. **The cutover**: VPC peering so the k3s app writes to whichever database is the primary, the database
    switched first, then traffic through weighted DNS (10% → 50% → 100%) on `storefront-slo.click`, then the
-   zone-failure experiment. *The peering and the database path: checked on 2026-11-28. The DNS records and the
-   ramp: built, not yet run.*
+   zone-failure experiment. *The peering and the database path: checked on 2026-11-28. The traffic ramp:
+   checked on 2026-11-30.*
 
 ```
 terraform/aws/bootstrap   once: state and backup buckets, budget, the CI role (now also allowed to destroy EKS)
@@ -294,7 +294,33 @@ make ramp                               # 10 -> 50 -> 100, about 30 minutes
 # rollback: make ramp PERCENT=0, then bash scripts/db-switchover.sh k3s
 ```
 
-Still to do: run the ramp on AWS, and the zone-failure experiment.
+**Checked on 2026-11-30.** Both clusters ran from `feat/eks-dns`. The database was switched to EKS first, then k6 sent
+traffic through the name (`DNS_TTL=10s`, 5 VUs, about 4 req/s), and `make ramp` ran its three steps of 10 minutes:
+
+| Weight to EKS | Share that reached EKS, per minute | Mean | Pages | Failed or slow checkouts |
+|---|---|---|---|---|
+| 10% | 2% most minutes; 12-23% in four | 8.6% | none | 0.0% on both |
+| 50% | 24-76% | 46.6% | none | 0.0% on both |
+| 100% | 80% in the first minute, then 98-99% | | none | 0.0% |
+
+- **The split is lumpy, and right on average.** One client behind one resolver gets one answer per 10 s TTL, so traffic
+  moves in bursts, not request by request.
+- **The 2% floor is the synthetic probe.** Each cluster's blackbox probe fetches through its own Gateway (about
+  0.07 req/s) whatever DNS says, so EKS showed 2% at weight 0, and k3s kept 0.07 req/s at weight 0.
+- **The first minute at 100% read 80%**, because the rate is over 2 minutes; the next read 98%.
+- **The peering cost nothing visible.** At 10% and 50%, k3s's checkouts wrote to EKS's database over it, and none was
+  slower than 500 ms.
+- **The budget spent: none.** Every 28-day budget read 100.0% before and after, on both clusters. EKS's checkout
+  budget read "-" before, when it had never had a checkout.
+- **The order check held:** with EKS at weight 100, `db-switchover.sh k3s` stopped before touching either database.
+
+Then the rollback: `traffic-ramp.sh 0`, and `db-switchover.sh k3s`, which now went ahead (EKS's weight 0). Writes
+stopped for 46 s, against 34-44 s for part 1's switchovers. The data matched on both sides (4,031 orders, the same
+hash of every row), and EKS replayed k3s's new timeline (24) within 6 s. Both storefront Applications were left with
+no overrides. k6's hour had ended by then, so this switchover ran without load: what clients see during those 46 s
+under traffic is still unmeasured.
+
+Still to do: the zone-failure experiment.
 
 ## What `make eks-down` cleans up
 

@@ -712,10 +712,12 @@ Details are in [eks.md](eks.md).
       `storefront-db-primary` alias ([eks.md](eks.md#the-cutover-slice-5)). After a switchover to EKS the k3s app
       wrote to EKS's database; writes stopped for 34-44 s per switchover.
 
-      Built, not yet run on AWS ([eks.md](eks.md#the-traffic-ramp)): a weighted A record per cluster on the
-      domain, each owned by its cluster's Terraform stack, and `make ramp`. The ramp holds each step for 10 minutes
-      and rolls back to k3s on a page from either cluster. It and `db-switchover.sh` refuse to run in the wrong
-      order.
+      The traffic ramp ([eks.md](eks.md#the-traffic-ramp)): a weighted A record per cluster on the domain, each
+      owned by its cluster's Terraform stack, and `make ramp`. The ramp holds each step for 10 minutes and rolls
+      back to k3s on a page from either cluster. It and `db-switchover.sh` refuse to run in the wrong order.
+      Checked on 2026-11-30: 10% → 50% → 100% under k6, with no pages, no failed or slow checkouts, and no budget
+      spent on either cluster. EKS's mean share was 8.6% at 10% and 46.6% at 50%. Then the rollback: traffic back
+      to k3s, and the database after it (writes stopped for 46 s, identical data).
 
       This replaces the earlier plan, which shifted traffic with weighted DNS while each app wrote only to its own
       database.
