@@ -2,7 +2,7 @@
 prometheus:
   prometheusSpec:
     # Attached to everything this Prometheus sends out: remote-written series (k8s/platform/files/kps-remote-write.yaml) and alerts.
-    # In Grafana Cloud it tells the environments apart, and 4c's GKE/AKS clusters will get their own values.
+    # In Grafana Cloud it tells the environments apart (EKS's is in kps-values-eks.yaml).
     externalLabels:
       cluster: k3s-aws
 
