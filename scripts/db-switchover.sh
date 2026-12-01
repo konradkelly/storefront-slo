@@ -51,7 +51,7 @@ wait_for() {
   echo "   $what: $(($(now) - start))s"
 }
 replayed_past() { [ "$(sql "$1" "select pg_last_wal_replay_lsn() >= '$2'::pg_lsn")" = t ]; }
-is_replica() {[ "$(in_recovery "$1")" = t ]; }
+is_replica() { [ "$(in_recovery "$1")" = t ]; }
 demotion_token() { kc "$1" -n storefront get cluster storefront-db -o jsonpath='{.status.demotionToken}'; }
 has_token() { [ -n "$(demotion_token "$1")" ]; }
 backup_phase() { kc "$1" -n storefront get backup "$2" -o jsonpath='{.status.phase}'; }
