@@ -1,0 +1,32 @@
+# Karpenter (chart 1.15.3), EKS only (k8s/platform/values-eks.yaml). It watches for pods the scheduler can't place and
+# launches EC2 instances for them, as the NodePool and EC2NodeClass in k8s/cluster/eks/karpenter.yaml allow. It calls
+# AWS with its Pod Identity role (terraform/aws/eks/karpenter.tf).
+#
+# Two replicas, one leader. The chart already keeps them off the nodes Karpenter makes (a node it manages could be the
+# one it removes) and spreads them across zones, so a failed zone leaves one that takes over the lease.
+settings:
+  clusterName: storefront-eks
+  # No interruptionQueue: terraform/aws/eks/karpenter.tf explains why there's no queue.
+  # With an ARC zonal shift started on the cluster, launch nothing in the zone it moves away from
+  # (scripts/experiments/eks-zone-failure.sh, ZONAL_SHIFT_MIN).
+  enableZonalShift: true
+
+# The nodes allow instance metadata only one hop away (hop limit 1), so the controller can't read its region there.
+controller:
+  env:
+    - name: AWS_REGION
+      value: us-east-1
+  # Small next to the chart's suggested 1 CPU / 1 GiB, which is for clusters of hundreds of nodes. This one has three to
+  # six, and the node group's memory is already 60-71% requested.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 192Mi
+    limits:
+      memory: 512Mi
+
+# Nodes launched, pods it couldn't place, and how long launches took: the zone-failure experiment's timeline.
+serviceMonitor:
+  enabled: true
+  additionalLabels:
+    release: kps # what kube-prometheus-stack's Prometheus selects on

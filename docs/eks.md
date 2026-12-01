@@ -13,16 +13,18 @@ run myself"). It's being built in slices, each working before the next
    password, turned into Secrets by External Secrets on EKS and by `make up` on k3s. *Done, checked on 2026-11-26
    (below).*
 5. **The cutover**: VPC peering so the k3s app writes to whichever database is the primary, the database
-   switched first, then traffic through weighted DNS (10% → 50% → 100%) on `storefront-slo.click`, then the
-   zone-failure experiment. *The peering and the database path: checked on 2026-11-28. The traffic ramp:
-   checked on 2026-11-30.*
+   switched first, then traffic through weighted DNS (10% → 50% → 100%) on `storefront-slo.click`. *The peering
+   and the database path: checked on 2026-11-28. The traffic ramp: checked on 2026-11-30.*
+6. **Zone failure**: Karpenter for capacity beyond the node group's three nodes, and an experiment that cuts one zone
+   off under load ([below](#the-zone-failure-experiment)). *Built on 2026-12-01; not yet run on AWS.*
 
 ```
 terraform/aws/bootstrap   once: state and backup buckets, budget, the CI role (now also allowed to destroy EKS)
 terraform/aws/eks         make eks-up / make eks-down: VPC, EKS control plane, node group, add-ons, the NLB's
-                          Elastic IPs, Pod Identity roles
-k8s/platform              values-eks.yaml: the same app-of-apps, plus the AWS Load Balancer Controller
-k8s/cluster/eks           the Gateway behind an NLB (k8s/gateway/gateway-eks.yaml), the gp3 StorageClass
+                          Elastic IPs, Pod Identity roles, Karpenter's IAM
+k8s/platform              values-eks.yaml: the same app-of-apps, plus the AWS Load Balancer Controller and Karpenter
+k8s/cluster/eks           the Gateway behind an NLB (k8s/gateway/gateway-eks.yaml), the gp3 StorageClass,
+                          Karpenter's NodePool
 k8s/overlays/eks          the k3s overlay, with backups through Pod Identity to eks/ in the bucket, and the
                           database as the k3s database's replica
 ```
@@ -69,6 +71,7 @@ as k3s, and `make keep HOURS=…` keeps both.
 | The NLB's 3 Elastic IPs | $0.015/hr |
 | Postgres's 2 × 1 GiB gp3 volumes | under $0.001/hr |
 | **Total** | **about $0.35/hr, $8.50/day** |
+| Karpenter's nodes, only while it has launched some | $0.0416/hr each, at most 3 (the NodePool's limit) |
 
 The domain costs whether or not anything is up: the `.click` registration ($3/year) and its hosted zone
 ($0.50/month). Lookups are $0.40 per million, which a ramp doesn't come near.
@@ -85,7 +88,8 @@ difference is the NAT gateway and the load balancer, the two things that replace
 | **S3 gateway endpoint** | Backups and the layers of EKS's own images (ECR serves them from S3) skip the NAT, and its per-GB charge. | Free. |
 | **Kubernetes 1.35** | 1.34 (kind, k3s) leaves standard support on 2026-12-01, and extended support is $0.60/hr. 1.35 is supported until 2027-03-26, and one minor ahead is within the version skew policy. | kind and k3s are one minor behind until all three are upgraded. |
 | **`upgrade_policy: STANDARD`** | At the end of standard support EKS upgrades the cluster instead of charging for extended support. | An upgrade you didn't choose, if one is ever left that long. |
-| **Managed node group**, 3 × t3.medium, one per zone | AWS replaces and upgrades the nodes. | No autoscaling beyond 3 nodes. Karpenter is a later step. |
+| **Managed node group**, 3 × t3.medium, one per zone | AWS replaces and upgrades the nodes. | The group itself never grows past 3; Karpenter adds nodes beyond them. |
+| **Karpenter** next to the node group, not instead of it | It launches a node in whichever zone a Pending pod can use, which a node group fixed at one per zone can't. The node group keeps everything on a normal day, Karpenter's own controller included. | Its instances and launch templates aren't Terraform's, so `make eks-down` terminates them itself. Up to $0.125/hr while it has nodes. |
 | **Prefix delegation, 40 pods per node** | Without it the VPC CNI fits 17 pods on a t3.medium; this stack needs about 22 per node. 40 leaves room without letting one node take more pods than its memory holds. | Nothing measurable: each node reserves 542 MiB either way, sized for 17 pods, and has 3,293 MiB allocatable. |
 | **IMDSv2 with hop limit 1** | Pods can't reach the node's IAM role, as on k3s. | Controllers that read instance metadata need their region and VPC passed in: the load balancer controller gets them in its values. |
 | **EKS Pod Identity** for workloads | Short-lived credentials per service account: the EBS CSI driver, the load balancer controller, and the Postgres pods' backup sidecar, instead of k3s's static key. | A NetworkPolicy that lets the Postgres pods reach the agent on each node (169.254.170.23:80). |
@@ -320,18 +324,79 @@ hash of every row), and EKS replayed k3s's new timeline (24) within 6 s. Both st
 no overrides. k6's hour had ended by then, so this switchover ran without load: what clients see during those 46 s
 under traffic is still unmeasured.
 
-Still to do: the zone-failure experiment.
+Next: the zone-failure experiment (below).
+
+## The zone-failure experiment
+
+The ROADMAP's question: when a zone fails under load, do the zone spread, the PDBs and Karpenter keep the
+availability SLO without anyone stepping in? And how does that compare with Phase 4a's k3s control-plane stop
+([postmortem](postmortems/2026-10-29-k3s-control-plane-stop.md))?
+
+**Capacity: Karpenter** (v1.15.3; [karpenter.tf](../terraform/aws/eks/karpenter.tf),
+[karpenter.yaml](../k8s/cluster/eks/karpenter.yaml)). The node group's three nodes run at 60-71% of their memory
+requested, so one zone's pods don't fit on the other two. Karpenter launches nodes like the node group's (t3.medium,
+AL2023, 40 pods, hop limit 1) for pods that can't be scheduled, at most three, and removes them 5 minutes after they're
+no longer needed. Compared with Karpenter's own setup:
+- Terraform makes the nodes' instance profile, so the nightly destroy, which never talks to Kubernetes, can delete it.
+  One Karpenter made would block deleting the role.
+- There's no interruption queue. It warns of Spot interruptions and maintenance, and these on-demand nodes live for
+  hours.
+- Its nodes have their own IAM role. EKS made an access entry for the node group's role, and a second entry for the
+  same role would conflict.
+- Zonal shift is on, for the cluster and in Karpenter: with an ARC zonal shift started, EKS drops the zone's endpoints
+  and Karpenter launches nothing there.
+
+**Failure: a network ACL, not a termination.** The zone's private subnet moves onto a deny-all ACL that Terraform keeps
+unused ([network.tf](../terraform/aws/eks/network.tf)). Its nodes keep running, but they can't reach the control
+plane, the other zones or the NAT, and nothing can reach them, which is how a zone outage looks from inside.
+Terminating the nodes would be easier on Kubernetes, which would see them go away at once. The public subnet stays up,
+so the NLB keeps its address in that zone, and so does the NAT gateway in the first zone. A zone that loses those too
+is a harsher, separate run.
+
+```bash
+bash scripts/experiments/eks-zone-failure.sh plan        # which zone holds what; changes nothing
+bash scripts/experiments/eks-zone-failure.sh us-east-1b  # ~45 min: 5 baseline, 20 cut off, 15 recovery
+ZONAL_SHIFT_MIN=8 bash scripts/experiments/eks-zone-failure.sh us-east-1b   # plus the one manual step, at +8 min
+bash scripts/experiments/eks-zone-failure.sh restore     # by hand, if a run died without its trap
+```
+
+Before merging this slice, apply the bootstrap change (`terraform -chdir=terraform/aws/bootstrap apply`): the
+nightly destroy's role may now delete the `storefront-eks-*` instance profile, and fails without it.
+
+It needs EKS's database to be the primary (`db-switchover.sh eks`), or checkouts would fail regardless. Run k6 through
+the name in another terminal, as for the ramp, with EKS at weight 100. The script runs a prober through each of the
+NLB's three addresses, and logs a state line every 30 s plus events: a node's Ready changing, each Karpenter node claim,
+and a change of database primary. At the end it saves the placement before, during and after, the events, Karpenter's
+log and the database's status.
+
+What to look for, and what we expect before running it:
+- **Nodes go NotReady** within about a minute of the cut, and **their pods are evicted** 5 minutes later (the default
+  `tolerationSeconds: 300`). Taint-based eviction doesn't go through PDBs; the PDB only matters for drains.
+- **The API** keeps 2 of 3 pods. Whether the third is placed depends on Karpenter and the zone spread
+  (`DoNotSchedule` with `nodeTaintsPolicy: Honor`, Phase 2.2).
+- **Karpenter can't tell the zone is gone.** It may launch a node there for a pod whose spread or volume wants that
+  zone. That node can't join, and Karpenter gives up on it after 15 minutes. A zonal shift should stop that.
+- **The database**, if its primary is in the zone: CloudNativePG promotes the replica. The old instance can't
+  restart anywhere else until the zone returns, because its EBS volume stays in that zone.
+- **The NLB** has cross-zone on, so the failed zone's address should keep serving from the other zones' Envoy pods
+  once its health checks fail the zone's targets. Requests sent to those targets until then should fail.
+- **Monitoring** may be in the zone itself: Prometheus's volume is zonal, as is Alertmanager's. If so, the SLIs miss
+  the failure and the probers are the only record. `plan` shows where they are.
 
 ## What `make eks-down` cleans up
 
 Kubernetes creates AWS resources that Terraform doesn't own:
 - load balancers, target groups and security groups, from the AWS Load Balancer Controller;
 - EBS volumes, from the EBS CSI driver;
-- network interfaces, from the VPC CNI.
+- network interfaces, from the VPC CNI;
+- instances and launch templates, from Karpenter.
 
-Any of the first or last left behind stops the VPC from being deleted, and a volume keeps costing money.
-[scripts/eks-down.sh](../scripts/eks-down.sh) works in an order that avoids both:
-1. Delete the nodes, which stops those controllers.
+Any load balancer, security group, interface or instance left behind stops the VPC from being deleted, and a volume
+keeps costing money. [scripts/eks-down.sh](../scripts/eks-down.sh) works in an order that avoids both:
+0. Delete Karpenter's IAM policy, so it can't replace the nodes being deleted, and move any subnet a zone-failure run
+   left cut off back to the default ACL.
+1. Delete the nodes, the node group's and then Karpenter's (by its `karpenter.sh/nodepool` tag), which stops those
+   controllers. Then Karpenter's launch templates.
 2. Delete the load balancers and target groups by their cluster tag.
 3. Destroy the cluster. The controller adds rules to the cluster's security group that point at its own groups, and
    AWS won't delete a group something still points at. Destroying the cluster deletes that group and its rules.

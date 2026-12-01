@@ -1,0 +1,72 @@
+# Where and what Karpenter may launch (chart in k8s/platform, IAM in terraform/aws/eks/karpenter.tf). It adds nodes
+# only for pods the node group's three can't hold, such as a failed zone's pods (the zone-failure experiment,
+# docs/eks.md), and removes them again once they're empty or their pods fit elsewhere.
+#
+# Its nodes match the node group's: t3.medium, AL2023, on demand, 40 pods, a 30 GiB gp3 root disk, instance metadata
+# one hop away. So an experiment that uses them compares like with like.
+apiVersion: karpenter.k8s.aws/v1
+kind: EC2NodeClass
+metadata:
+  name: default
+spec:
+  # The AMI EKS recommended for 1.35 on 2026-12-01 (aws ssm get-parameter --name
+  # /aws/service/eks/optimized-ami/1.35/amazon-linux-2023/x86_64/standard/recommended/release_version). Pinned, so a
+  # new AMI release can't replace nodes in the middle of an experiment (Karpenter treats a changed AMI as drift).
+  amiSelectorTerms:
+    - alias: al2023@v20261119
+  # Made by Terraform, not by Karpenter, so the nightly destroy can delete it (terraform/aws/eks/karpenter.tf).
+  instanceProfile: storefront-eks-karpenter-node
+  # The private subnets, one per zone, and the cluster security group: tagged in terraform/aws/eks.
+  subnetSelectorTerms:
+    - tags:
+        karpenter.sh/discovery: storefront-eks
+  securityGroupSelectorTerms:
+    - tags:
+        karpenter.sh/discovery: storefront-eks
+  kubelet:
+    maxPods: 40 # as the node group's NodeConfig (terraform/aws/eks/variables.tf, max_pods)
+  metadataOptions:
+    httpEndpoint: enabled
+    httpTokens: required
+    httpPutResponseHopLimit: 1 # pods can't get the node role
+  blockDeviceMappings:
+    - deviceName: /dev/xvda
+      ebs:
+        volumeType: gp3
+        volumeSize: 30Gi
+        encrypted: true
+        deleteOnTermination: true
+  # Karpenter names each instance after its node. This tag is the one scripts/eks-down.sh finds leftover volumes by.
+  tags:
+    storefront/cluster: storefront-eks
+---
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: default
+spec:
+  template:
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: default
+      requirements:
+        - key: node.kubernetes.io/instance-type
+          operator: In
+          values: [t3.medium]
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: [on-demand]
+        - key: kubernetes.io/os
+          operator: In
+          values: [linux]
+  # At most three of Karpenter's nodes (2 vCPU each) on top of the node group's three: a cost ceiling of about
+  # $0.125/hr, and room for a whole zone's pods.
+  limits:
+    cpu: "6"
+  disruption:
+    consolidationPolicy: WhenEmptyOrUnderutilized
+    consolidateAfter: 5m
+    budgets:
+      - nodes: "1"

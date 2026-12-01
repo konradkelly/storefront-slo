@@ -128,3 +128,14 @@ charts:
     namespace: kube-system
     wave: -2
     values: [k8s/monitoring/aws-lbc-values.yaml]
+  # EKS: nodes on demand, when pods can't be scheduled (the zone-failure experiment, docs/eks.md). Wave -2, so its
+  # CRDs exist before cluster-config (wave -1) creates the NodePool and EC2NodeClass (k8s/cluster/eks/karpenter.yaml).
+  # It calls AWS with its Pod Identity role (terraform/aws/eks/karpenter.tf), which is pinned with it.
+  karpenter:
+    enabled: false
+    repo: oci://public.ecr.aws/karpenter/karpenter
+    version: 1.15.3 # controller 1.15.3; Kubernetes 1.35 needs >= 1.9
+    release: karpenter
+    namespace: kube-system
+    wave: -2
+    values: [k8s/monitoring/karpenter-values.yaml]
