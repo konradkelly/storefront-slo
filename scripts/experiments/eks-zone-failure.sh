@@ -27,6 +27,9 @@ source scripts/lib/cutover.sh # kc, is_primary
 BASELINE_MIN=${BASELINE_MIN:-5} FAIL_MIN=${FAIL_MIN:-20} RECOVERY_MIN=${RECOVERY_MIN:-15} ZONAL_SHIFT_MIN=${ZONAL_SHIFT_MIN:-}
 k() { kc eks --request-timeout=5s "$@"; }
 tf() { terraform -chdir=terraform/aws/eks "$@"; }
+# aws.exe on Windows can end its text output's lines with \r, which `read` and $(...) keep: the first run's ENI ids
+# carried one, so the probers got no zone names and all wrote to one file. Strip it, keeping aws's exit status.
+aws() { (set -o pipefail; command aws "$@" | tr -d '\r'); }
 ts() { date -u +%H:%M:%S; }
 event() { echo "$(ts) EVENT $*"; }
 region=$(tf output -raw region)
