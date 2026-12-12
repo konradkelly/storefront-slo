@@ -16,7 +16,8 @@ run myself"). It's being built in slices, each working before the next
    switched first, then traffic through weighted DNS (10% → 50% → 100%) on `storefront-slo.click`. *The peering
    and the database path: checked on 2026-11-28. The traffic ramp: checked on 2026-11-30.*
 6. **Zone failure**: Karpenter for capacity beyond the node group's three nodes, and an experiment that cuts one zone
-   off under load ([below](#the-zone-failure-experiment)). *Built on 2026-12-01; not yet run on AWS.*
+   off under load ([below](#the-zone-failure-experiment)). *Run three times on AWS, 2026-12-06 to 2026-12-12
+   ([postmortem](postmortems/2026-12-06-eks-zone-failure.md)).*
 
 ```
 terraform/aws/bootstrap   once: state and backup buckets, budget, the CI role (now also allowed to destroy EKS)
@@ -117,6 +118,7 @@ through the server's Elastic IP, losing a node or a zone now only removes its ta
 | The controller's Service webhook off | Its `failurePolicy` is `Fail`, so while the controller was down no Service could be created anywhere in the cluster. The Gateway's Service names its load balancer class itself. |
 | The webhooks' certificate from cert-manager | Otherwise the chart makes a new CA on every render, and Argo CD renders it again and again. On 2026-11-25 the webhooks trusted one CA while the controller served another's certificate, every TargetGroupBinding failed x509 verification, and the NLB was never made. |
 | Envoy pods spread across zones, preferably | Losing a zone leaves one Envoy. Preferred, not required, so a replacement still starts while a zone is down. |
+| Two Envoy Gateway controllers, in different zones, with a PDB of 1 | The proxies get their endpoints from the controller. The first zone-failure run lost the only one, and for 6 minutes nothing could tell the proxies that the zone's API pod was gone. Every replica serves the proxies, not only the leader. |
 
 **Storage.** The default StorageClass is gp3 on EBS (`k8s/cluster/eks/storageclass.yaml`), with
 `WaitForFirstConsumer` so each volume is made in its pod's zone. An EBS volume outlives its node, unlike k3s's
@@ -324,7 +326,8 @@ hash of every row), and EKS replayed k3s's new timeline (24) within 6 s. Both st
 no overrides. k6's hour had ended by then, so this switchover ran without load: what clients see during those 46 s
 under traffic is still unmeasured.
 
-Next: the zone-failure experiment (below).
+Then the zone-failure experiment (below). Still to do: the cutover's review and a day on EKS without burn-rate alerts
+before retiring k3s.
 
 ## The zone-failure experiment
 
@@ -334,7 +337,8 @@ availability SLO without anyone stepping in? And how does that compare with Phas
 
 **Capacity: Karpenter** (v1.15.3; [karpenter.tf](../terraform/aws/eks/karpenter.tf),
 [karpenter.yaml](../k8s/cluster/eks/karpenter.yaml)). The node group's three nodes run at 60-71% of their memory
-requested, so one zone's pods don't fit on the other two. Karpenter launches nodes like the node group's (t3.medium,
+requested, so one zone's pods may not fit on the other two (in run 1 they did; in run 2 two of them didn't). Karpenter
+launches nodes like the node group's (t3.medium,
 AL2023, 40 pods, hop limit 1) for pods that can't be scheduled, at most three, and removes them 5 minutes after they're
 no longer needed. Compared with Karpenter's own setup:
 - Terraform makes the nodes' instance profile, so the nightly destroy, which never talks to Kubernetes, can delete it.
@@ -344,7 +348,7 @@ no longer needed. Compared with Karpenter's own setup:
 - Its nodes have their own IAM role. EKS made an access entry for the node group's role, and a second entry for the
   same role would conflict.
 - Zonal shift is on, for the cluster and in Karpenter: with an ARC zonal shift started, EKS drops the zone's endpoints
-  and Karpenter launches nothing there.
+  and Karpenter launches nothing there. EKS also cordons the zone's nodes and stops evicting their pods (run 3, below).
 
 **Failure: a network ACL, not a termination.** The zone's private subnet moves onto a deny-all ACL that Terraform keeps
 unused ([network.tf](../terraform/aws/eks/network.tf)). Its nodes keep running, but they can't reach the control
@@ -355,33 +359,64 @@ is a harsher, separate run.
 
 ```bash
 bash scripts/experiments/eks-zone-failure.sh plan        # which zone holds what; changes nothing
-bash scripts/experiments/eks-zone-failure.sh us-east-1b  # ~45 min: 5 baseline, 20 cut off, 15 recovery
-ZONAL_SHIFT_MIN=8 bash scripts/experiments/eks-zone-failure.sh us-east-1b   # plus the one manual step, at +8 min
+bash scripts/experiments/eks-zone-failure.sh us-east-1b  # ~41 min: 5 baseline, 20 cut off, 15 recovery
+ZONAL_SHIFT_MIN=3 bash scripts/experiments/eks-zone-failure.sh us-east-1b   # plus an ARC zonal shift at +3 min
 bash scripts/experiments/eks-zone-failure.sh restore     # by hand, if a run died without its trap
 ```
+
+Cut the zone that holds the database primary, which `plan` shows. Start a zonal shift before the evictions at about
++6 minutes, or it comes after Karpenter's first decision: 3 minutes, not 8.
 
 Before merging this slice, apply the bootstrap change (`terraform -chdir=terraform/aws/bootstrap apply`): the
 nightly destroy's role may now delete the `storefront-eks-*` instance profile, and fails without it.
 
-It needs EKS's database to be the primary (`db-switchover.sh eks`), or checkouts would fail regardless. Run k6 through
-the name in another terminal, as for the ramp, with EKS at weight 100. The script runs a prober through each of the
+It needs EKS's database to be the primary (`db-switchover.sh eks`), or checkouts would fail regardless. Switch the
+database before starting k6: with k6 already running, the k3s app writes to EKS's database in the seconds after
+promotion, and the switchover's data check stops on the new rows. Then run k6 through the name in another terminal, as
+for the ramp, and give EKS weight 100 (`bash scripts/traffic-ramp.sh 100`). The script runs a prober through each of the
 NLB's three addresses, and logs a state line every 30 s plus events: a node's Ready changing, each Karpenter node claim,
 and a change of database primary. At the end it saves the placement before, during and after, the events, Karpenter's
 log and the database's status.
 
-What to look for, and what we expect before running it:
-- **Nodes go NotReady** within about a minute of the cut, and **their pods are evicted** 5 minutes later (the default
-  `tolerationSeconds: 300`). Taint-based eviction doesn't go through PDBs; the PDB only matters for drains.
-- **The API** keeps 2 of 3 pods. Whether the third is placed depends on Karpenter and the zone spread
-  (`DoNotSchedule` with `nodeTaintsPolicy: Honor`, Phase 2.2).
-- **Karpenter can't tell the zone is gone.** It may launch a node there for a pod whose spread or volume wants that
-  zone. That node can't join, and Karpenter gives up on it after 15 minutes. A zonal shift should stop that.
-- **The database**, if its primary is in the zone: CloudNativePG promotes the replica. The old instance can't
-  restart anywhere else until the zone returns, because its EBS volume stays in that zone.
-- **The NLB** has cross-zone on, so the failed zone's address should keep serving from the other zones' Envoy pods
-  once its health checks fail the zone's targets. Requests sent to those targets until then should fail.
-- **Monitoring** may be in the zone itself: Prometheus's volume is zonal, as is Alertmanager's. If so, the SLIs miss
-  the failure and the probers are the only record. `plan` shows where they are.
+### Run on 2026-12-06, 2026-12-11 and 2026-12-12
+
+Three runs, each cutting the zone with the database primary
+([postmortem](postmortems/2026-12-06-eks-zone-failure.md)):
+
+| | Run 1 (us-east-1b) | Run 2 (us-east-1a) | Run 3 (us-east-1c, zonal shift at +3 min) |
+|---|---|---|---|
+| Failures, per prober | about 6 minutes | 80 s, 16 requests | 70 s, 14 requests |
+| Database failover | about 1 min 45 s | within 82 s | within 82 s |
+| Pods replaced | after the 5-minute eviction | two stayed Pending all 20 minutes | none: evictions cancelled |
+| Karpenter | launched nothing; everything fit | launched a node in the cut zone, which never joined | launched nothing |
+
+What each showed, against what was expected before running:
+- **Nodes went NotReady** 60-80 s after the cut, and the database failed over at the same moment every time, with no
+  data lost. After the fix below, failures stopped exactly then: about 80 s is the floor while there's one primary.
+- **Run 1's 6 minutes** came from the only Envoy Gateway controller being in the cut zone. Nothing could take the
+  zone's API pod out of the proxies' endpoints until the controller was evicted and restarted. Two controllers in
+  different zones (commit 9260dc4, the platform table above) brought run 2 down to 80 s.
+- **Karpenter couldn't tell the zone was gone**, as expected. In run 2 the API's replacement and the controller's
+  replacement didn't fit on the two nodes left, and Karpenter launched their node in the cut zone: with
+  `DoNotSchedule` zone spreads, that was the only zone it counted as missing a pod. The node never joined, and
+  Karpenter deleted it after its 15-minute registration timeout.
+- **A zonal shift doesn't fix that, it stops everything.** In run 3, 48 s after the shift started, EKS cordoned the
+  zone's node and Kubernetes cancelled the evictions of all its pods. The EKS docs say so ("Pods are not evicted from
+  the nodes"). That suits a zone that is degraded but running. For a zone that is gone, its single-replica pods stay
+  down until the shift ends.
+- **The old database instance** waited for its zone and rejoined as the replica, as expected: its EBS volume can't
+  attach anywhere else.
+- **The NLB** gave the same results through all three addresses. No run had an Envoy proxy in the cut zone, so a
+  target going away is still untested.
+- **Monitoring is where the expectation was wrong.** Prometheus and Alertmanager keep their data in an emptyDir, not
+  on a zonal volume, but both are StatefulSets, and a StatefulSet doesn't replace a pod on an unreachable node at all.
+  In run 1 Prometheus was in the cut zone and measured nothing for 20 minutes. In run 3 Alertmanager was, and no alert
+  could have been sent.
+
+Fixed during the runs: the probers got no zone names in run 1, because `aws.exe` ends some output lines with a
+carriage return; an `aws()` wrapper in the script strips it. Still to fix in the script: it doesn't record alert
+states, its API column reads the Argo Rollout's status (stale in run 3, when the Rollouts controller was in the cut
+zone), and `plan` lists only some namespaces. The postmortem has the full list of follow-ups.
 
 ## What `make eks-down` cleans up
 

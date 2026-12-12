@@ -719,12 +719,19 @@ Details are in [eks.md](eks.md).
 
       This replaces the earlier plan, which shifted traffic with weighted DNS while each app wrote only to its own
       database.
-- [ ] **The zone-failure experiment** (the Experiment below; [eks.md](eks.md#the-zone-failure-experiment)).
+- [x] **The zone-failure experiment** (the Experiment below; [eks.md](eks.md#the-zone-failure-experiment)).
       Decided on 2026-12-01: Karpenter adds the capacity (v1.15.3, next to the node group, at most 3 more t3.medium),
       and the zone fails by moving its private subnet onto a deny-all network ACL, so its nodes keep running but
       can't be reached, rather than by terminating them. `scripts/experiments/eks-zone-failure.sh` runs it under k6,
       with a prober through each of the NLB's addresses, and `ZONAL_SHIFT_MIN` adds an ARC zonal shift as the one
-      manual step. Built; not yet run on AWS.
+      manual step.
+
+      Run three times, 2026-12-06 to 2026-12-12, each cutting the zone with the database primary
+      ([postmortem](postmortems/2026-12-06-eks-zone-failure.md)). The database failed over within 80-105 s every
+      time, with no data lost. Run 1 failed for about 6 minutes, because the only Envoy Gateway controller was in the
+      cut zone; with two (commit 9260dc4), runs 2 and 3 failed for 80 s and 70 s. Karpenter launched its node into the
+      cut zone (run 2), and a zonal shift stopped all evictions instead (run 3). Open: Alertmanager and Prometheus
+      replicas, how evicted pods get capacity, and a run with an Envoy proxy in the cut zone.
 - [ ] Tear down the k3s environment only after a full day on EKS without burn-rate alerts.
 
 **Done when:** Traffic is fully on EKS, the k3s Terraform is removed (or kept as a documented alternative), and the

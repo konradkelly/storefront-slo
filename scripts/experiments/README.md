@@ -11,7 +11,7 @@ material for a postmortem ([template](../../docs/postmortem-template.md)).
 | `exp3-db-failover.sh` | kind only: checkout-stress load, delete the CloudNativePG primary after 3 min, timeline the failover | With `smartShutdownTimeout: 15`: new primary at +43s, 2 failed requests, 0 failed checkouts (see docs/ROADMAP.md 2.1) | ~13m |
 | `exp4-disruption.sh` | kind only: checkout-stress load, a rolling restart, then a drain of one node's app pods; `prober.py` logs every failure with a timestamp | Before Phase 2.2 (1 replica): 26 failures (24 during the drain). After (3 replicas, PDB, zone spread, graceful shutdown): 0 | ~12m |
 | `exp5-autoscale.sh` | kind only: 8 min of heavy checkout load, then 6 min idle; logs replicas, autoscaler metrics, pod CPU and checkout p95 every 15s | See docs/ROADMAP.md 2.2 for CPU HPA vs KEDA | ~15m |
-| `eks-zone-failure.sh` | EKS: cuts one zone's private subnet off with a deny-all network ACL for 20 min under load, then restores it; a prober through each NLB address. `plan` shows what each zone holds | Not yet run. See [docs/eks.md](../../docs/eks.md#the-zone-failure-experiment) | ~45m |
+| `eks-zone-failure.sh` | EKS: cuts one zone's private subnet off with a deny-all network ACL for 20 min under load, then restores it; a prober through each NLB address. `plan` shows what each zone holds | Database failover within 80-105 s. Failures: about 6 min with one Envoy Gateway controller, 70-80 s with two. See [postmortem](../../docs/postmortems/2026-12-06-eks-zone-failure.md) | ~41m |
 
 ## Before you run one
 
