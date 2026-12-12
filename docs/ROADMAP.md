@@ -629,7 +629,7 @@ each self-managed piece with the managed equivalent.
 | Ran it yourself on k3s | Managed on EKS |
 |------------------------|----------------|
 | Single k3s server | EKS control plane (multi-AZ, $0.10/hr) |
-| EC2 agents in Terraform | **Managed node group**, one node per zone. Karpenter later, for the zone-failure experiment. |
+| EC2 agents in Terraform | **Managed node group**, one node per zone, and **Karpenter** for nodes beyond those three (added for the zone-failure experiment). |
 | Zone labels from user_data | Set by the cloud provider |
 | A static IAM access key for backups | **EKS Pod Identity**, one role per workload |
 | Secrets created by `make up` from local files | **External Secrets Operator** + Parameter Store (free, unlike Secrets Manager) |
@@ -719,6 +719,19 @@ Details are in [eks.md](eks.md).
 
       This replaces the earlier plan, which shifted traffic with weighted DNS while each app wrote only to its own
       database.
+- [x] **The zone-failure experiment** (the Experiment below; [eks.md](eks.md#the-zone-failure-experiment)).
+      Decided on 2026-12-01: Karpenter adds the capacity (v1.15.3, next to the node group, at most 3 more t3.medium),
+      and the zone fails by moving its private subnet onto a deny-all network ACL, so its nodes keep running but
+      can't be reached, rather than by terminating them. `scripts/experiments/eks-zone-failure.sh` runs it under k6,
+      with a prober through each of the NLB's addresses, and `ZONAL_SHIFT_MIN` adds an ARC zonal shift as the one
+      manual step.
+
+      Run three times, 2026-12-06 to 2026-12-12, each cutting the zone with the database primary
+      ([postmortem](postmortems/2026-12-06-eks-zone-failure.md)). The database failed over within 80-105 s every
+      time, with no data lost. Run 1 failed for about 6 minutes, because the only Envoy Gateway controller was in the
+      cut zone; with two (commit 9260dc4), runs 2 and 3 failed for 80 s and 70 s. Karpenter launched its node into the
+      cut zone (run 2), and a zonal shift stopped all evictions instead (run 3). Open: Alertmanager and Prometheus
+      replicas, how evicted pods get capacity, and a run with an Envoy proxy in the cut zone.
 - [ ] Tear down the k3s environment only after a full day on EKS without burn-rate alerts.
 
 **Done when:** Traffic is fully on EKS, the k3s Terraform is removed (or kept as a documented alternative), and the
@@ -760,6 +773,6 @@ Pick items based on interest.
 | GitOps | Argo CD vs. Flux | Argo CD (pairs with Argo Rollouts) |
 | Cloud cluster | EKS vs. k3s on EC2 | **Decided:** k3s first (4a), migrate to EKS later (4b) |
 | Cloud database on EKS | RDS vs. CloudNativePG on EBS | **Decided:** CloudNativePG on EBS (the cutover replays the k3s archive). RDS later, as a contrast |
-| EKS nodes | Managed node group vs. Karpenter vs. Auto Mode | **Decided:** managed node group; Karpenter later |
+| EKS nodes | Managed node group vs. Karpenter vs. Auto Mode | **Decided:** managed node group, plus Karpenter for nodes beyond it (2026-12-01) |
 | EKS network | Public subnets vs. private subnets with NAT | **Decided:** private subnets, one NAT gateway |
 | Multi-cloud | Repeat on GKE and AKS vs. AWS only | **Decided** (2026-11-30): AWS only. Porting would mostly rename the same building blocks, for the cost of two more accounts |

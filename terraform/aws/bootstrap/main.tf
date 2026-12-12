@@ -228,6 +228,7 @@ data "aws_iam_policy_document" "github_k3s" {
       "arn:aws:iam::${local.account_id}:user/storefront-k3s-*",
       "arn:aws:iam::${local.account_id}:policy/storefront-k3s-*",
       "arn:aws:iam::${local.account_id}:role/storefront-eks-*",
+      "arn:aws:iam::${local.account_id}:instance-profile/storefront-eks-*", # Karpenter's nodes (terraform/aws/eks/karpenter.tf)
       "arn:aws:iam::${local.account_id}:policy/storefront-eks-*",
     ]
   }

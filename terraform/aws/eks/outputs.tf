@@ -39,3 +39,18 @@ output "domain" {
   value       = var.domain
   description = "The storefront's public name (dns.tf), shared with the other cluster through weighted records."
 }
+
+output "cluster_arn" {
+  value       = aws_eks_cluster.main.arn
+  description = "What an ARC zonal shift names (scripts/experiments/eks-zone-failure.sh)."
+}
+
+output "private_subnets" {
+  value       = { for s in aws_subnet.private : s.availability_zone => s.id }
+  description = "The nodes' subnet in each zone: the one the zone-failure experiment cuts off."
+}
+
+output "zone_failure_nacl_id" {
+  value       = aws_network_acl.zone_failure.id
+  description = "The deny-all network ACL the zone-failure experiment moves a private subnet onto."
+}

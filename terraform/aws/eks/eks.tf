@@ -25,6 +25,13 @@ resource "aws_eks_cluster" "main" {
     support_type = "STANDARD"
   }
 
+  # Lets ARC zonal shift move traffic away from a zone: EKS drops that zone's endpoints from EndpointSlices, and
+  # Karpenter stops launching nodes there (karpenter.tf). Free; nothing happens until someone starts a shift
+  # (scripts/experiments/eks-zone-failure.sh, ZONAL_SHIFT_MIN).
+  zonal_shift_config {
+    enabled = true
+  }
+
   vpc_config {
     subnet_ids              = aws_subnet.private[*].id # the control plane's network interfaces, one per zone
     endpoint_private_access = true                     # nodes reach the API inside the VPC

@@ -1,6 +1,7 @@
 # EKS (scripts/eks-up.sh, Phase 4b). Differences from k3s, each one something EKS or another AWS service now does
 # (docs/eks.md): the AWS Load Balancer Controller puts a Network Load Balancer in front of Envoy Gateway, Postgres
-# backs up to S3 with Pod Identity instead of a static key, and Prometheus labels what it sends with eks-aws.
+# backs up to S3 with Pod Identity instead of a static key, Prometheus labels what it sends with eks-aws, and
+# Karpenter adds nodes when pods don't fit on the node group's three.
 storefrontPath: k8s/overlays/eks
 clusterConfigPath: k8s/cluster/eks
 secretsConfigPath: k8s/cluster/eks-secrets
@@ -16,3 +17,27 @@ charts:
     enabled: true
   external-secrets:
     enabled: true
+  karpenter:
+    enabled: true
+  # Two controllers in different zones. The zone-failure run of 2026-12-06 lost the only one with us-east-1b, and for
+  # the 6 minutes until it was evicted and replaced, no one could tell the Envoy proxies that 1b's API pod was gone:
+  # requests sent there hung (docs/eks.md). Only status updates and making the proxies' Deployment and Service wait for
+  # the leader. Every replica watches the cluster and serves xDS, and a proxy whose controller stops answering gives up
+  # on it after its keepalive (30 s, then 5 s) and reconnects through the Service to the other one (v1.9.2: provider/
+  # kubernetes/kubernetes.go, xds/bootstrap/bootstrap.yaml.tpl).
+  envoy-gateway:
+    valuesObject:
+      deployment:
+        replicas: 2
+        pod:
+          topologySpreadConstraints:
+            - maxSkew: 1
+              topologyKey: topology.kubernetes.io/zone
+              whenUnsatisfiable: DoNotSchedule
+              # A failed zone's tainted node doesn't count, so the replacement for the one lost can still start.
+              nodeTaintsPolicy: Honor
+              labelSelector:
+                matchLabels:
+                  control-plane: envoy-gateway
+      podDisruptionBudget:
+        minAvailable: 1

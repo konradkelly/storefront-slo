@@ -52,6 +52,7 @@ resource "aws_subnet" "private" {
   tags = merge(local.cluster_tag, {
     Name                              = "${var.cluster_name}-private-${local.zones[count.index]}"
     "kubernetes.io/role/internal-elb" = "1"
+    "karpenter.sh/discovery"          = var.cluster_name # where Karpenter launches nodes (karpenter.tf)
   })
 }
 
@@ -119,4 +120,15 @@ resource "aws_vpc_endpoint" "s3" {
 # The VPC's default security group allows all traffic between its members. Empty it, so nothing can fall back on it.
 resource "aws_default_security_group" "default" {
   vpc_id = aws_vpc.main.id
+}
+
+# The zone-failure experiment (scripts/experiments/eks-zone-failure.sh, docs/eks.md): a network ACL with no rules,
+# which denies everything in and out. No subnet uses it; the experiment moves one zone's private subnet onto it, which
+# cuts that zone's nodes off from the control plane, the other zones and the NAT gateway while their instances keep
+# running, like a zone that has gone dark rather than one whose machines were shut down. It moves the subnet back to the
+# VPC's default ACL when it ends. Here rather than made by the script, so the nightly destroy removes it even after an
+# interrupted run: deleting it moves any subnet still on it back to the default first.
+resource "aws_network_acl" "zone_failure" {
+  vpc_id = aws_vpc.main.id
+  tags   = { Name = "${var.cluster_name}-zone-failure" }
 }

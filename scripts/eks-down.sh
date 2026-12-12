@@ -5,9 +5,12 @@
 # Also run nightly by .github/workflows/k3s-nightly-destroy.yml, so it uses AWS APIs only, never kubectl.
 #
 # Kubernetes creates AWS resources that Terraform doesn't own: load balancers and their security groups (AWS Load
-# Balancer Controller), EBS volumes (EBS CSI driver), and network interfaces (VPC CNI). A load balancer, security group
-# or interface left behind stops the VPC from being deleted, and a volume keeps costing money. So, in order:
-#   1. delete the nodes, which stops those controllers from creating anything new;
+# Balancer Controller), EBS volumes (EBS CSI driver), network interfaces (VPC CNI), and instances and launch templates
+# (Karpenter). A load balancer, security group, interface or instance left behind stops the VPC from being deleted,
+# and a volume keeps costing money. So, in order:
+#   0. take Karpenter's permissions away, so it can't launch a replacement for a node being deleted, and put back any
+#      subnet a zone-failure experiment left cut off;
+#   1. delete the nodes, the node group's and Karpenter's, which stops those controllers from creating anything new;
 #   2. delete the load balancers and target groups, found by the tag the controller puts on them;
 #   3. destroy the cluster. The controller added rules to the cluster's security group that point at its own groups,
 #      and AWS won't delete a group something still points at. Destroying the cluster deletes that group and its rules;
@@ -39,10 +42,36 @@ lbc_cluster_tag() {
     --query "TagDescriptions[0].Tags[?Key=='elbv2.k8s.aws/cluster'].Value | [0]" --output text
 }
 
+if tf state list | grep -qx 'aws_iam_role_policy.karpenter'; then
+  echo "== Karpenter's permissions, before its nodes: it would replace them"
+  tf destroy -input=false -auto-approve -target=aws_iam_role_policy.karpenter
+fi
+nacl=$(tf output -raw zone_failure_nacl_id 2>/dev/null || true)
+if [[ "$nacl" =~ ^acl-[0-9a-f]+$ ]] && [ -n "$vpc" ]; then
+  default_nacl=$(aws ec2 describe-network-acls --filters "Name=vpc-id,Values=$vpc" "Name=default,Values=true"     --query 'NetworkAcls[0].NetworkAclId' --output text)
+  for assoc in $(aws ec2 describe-network-acls --network-acl-ids "$nacl"       --query 'NetworkAcls[0].Associations[].NetworkAclAssociationId' --output text); do
+    echo "== A zone-failure experiment left a subnet cut off: moving it back to $default_nacl"
+    aws ec2 replace-network-acl-association --association-id "$assoc" --network-acl-id "$default_nacl" >/dev/null
+  done
+fi
+
 if tf state list | grep -qx 'aws_eks_node_group.main'; then
   echo "== Deleting the nodes first"
   tf destroy -input=false -auto-approve -target=aws_eks_node_group.main
 fi
+
+echo "== Karpenter's instances and launch templates (Terraform doesn't own them)"
+karpenter_filters=("Name=tag:kubernetes.io/cluster/$cluster,Values=owned" "Name=tag-key,Values=karpenter.sh/nodepool")
+instances=$(aws ec2 describe-instances --filters "${karpenter_filters[@]}"   "Name=instance-state-name,Values=pending,running,stopping,stopped" --query 'Reservations[].Instances[].InstanceId'   --output text)
+if [ -n "$instances" ]; then
+  echo "terminating $instances"
+  aws ec2 terminate-instances --instance-ids $instances >/dev/null
+  aws ec2 wait instance-terminated --instance-ids $instances
+fi
+for lt in $(aws ec2 describe-launch-templates --filters "${karpenter_filters[@]}"     --query 'LaunchTemplates[].LaunchTemplateId' --output text); do
+  echo "deleting launch template $lt"
+  aws ec2 delete-launch-template --launch-template-id "$lt" >/dev/null
+done
 
 echo "== Load balancers and target groups the load balancer controller left"
 for lb in $(aws elbv2 describe-load-balancers --query 'LoadBalancers[].LoadBalancerArn' --output text); do
