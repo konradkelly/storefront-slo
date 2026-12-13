@@ -187,7 +187,7 @@ controllers with a zone spread and a PDB of 1 (`k8s/platform/values-eks.yaml`).
 | Probers named by zone: strip `aws.exe`'s carriage returns | process | | done, 9260dc4 |
 | Alertmanager: 2 replicas across zones (also an item from the [k3s control-plane stop](2026-10-29-k3s-control-plane-stop.md)) | detect | | |
 | Prometheus: 2 replicas across zones, or accept losing it with a zone, and say so in eks.md | detect | | |
-| Decide how evicted pods get capacity when a zone is gone: `ScheduleAnyway` for the API's zone spread on EKS (what the EKS zonal shift docs recommend), or headroom so one zone's pods fit on the other two, or both | prevent | | |
+| Room for evicted pods when a zone is gone: placeholder pods holding 768Mi per zone at a priority below every real pod (`k8s/cluster/eks/capacity-reserve.yaml`). `ScheduleAnyway` was rejected: Karpenter treats a preference as required while it can be met, and to Karpenter a node in the failed zone looks launchable. Not yet tested on AWS | prevent | | branch feat/eks-zone-followups |
 | Runbook: a zonal shift is for a degraded zone. For a zone that is gone, use the `node.kubernetes.io/out-of-service` taint on its nodes instead, which releases StatefulSet pods and lets evicted pods move | mitigate | | |
 | `eks-zone-failure.sh`: record alert states; read the API's ready pods, not the Rollout's status; `plan` lists every namespace | detect | | |
 | `db-switchover.sh`: don't fail the data check on rows written after promotion (compare at the demotion position, or tell the user to stop k6 first) | process | | |

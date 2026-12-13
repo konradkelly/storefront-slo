@@ -72,7 +72,7 @@ as k3s, and `make keep HOURS=…` keeps both.
 | The NLB's 3 Elastic IPs | $0.015/hr |
 | Postgres's 2 × 1 GiB gp3 volumes | under $0.001/hr |
 | **Total** | **about $0.35/hr, $8.50/day** |
-| Karpenter's nodes, only while it has launched some | $0.0416/hr each, at most 3 (the NodePool's limit) |
+| Karpenter's nodes, only while it has launched some | $0.0416/hr each, at most 3 (the NodePool's limit). The zone placeholders may keep up to three running (below) |
 
 The domain costs whether or not anything is up: the `.click` registration ($3/year) and its hosted zone
 ($0.50/month). Lookups are $0.40 per million, which a ramp doesn't come near.
@@ -91,6 +91,7 @@ difference is the NAT gateway and the load balancer, the two things that replace
 | **`upgrade_policy: STANDARD`** | At the end of standard support EKS upgrades the cluster instead of charging for extended support. | An upgrade you didn't choose, if one is ever left that long. |
 | **Managed node group**, 3 × t3.medium, one per zone | AWS replaces and upgrades the nodes. | The group itself never grows past 3; Karpenter adds nodes beyond them. |
 | **Karpenter** next to the node group, not instead of it | It launches a node in whichever zone a Pending pod can use, which a node group fixed at one per zone can't. The node group keeps everything on a normal day, Karpenter's own controller included. | Its instances and launch templates aren't Terraform's, so `make eks-down` terminates them itself. Up to $0.125/hr while it has nodes. |
+| **Placeholder pods** holding 768Mi in each zone, at a priority below every real pod (`k8s/cluster/eks/capacity-reserve.yaml`) | A failed zone's pods take a placeholder's room in the other zones at once, with no new node. Karpenter can't do that: it doesn't know a zone is gone, and in zone-failure run 2 it launched the node they needed into the failed zone. `ScheduleAnyway` wouldn't stop it, because Karpenter treats preferences as required until they can't be met. | 2.3 GiB held on a normal day. Where a node has no room for its zone's placeholder, Karpenter runs a node for it: $0 to $0.125/hr, to be measured. |
 | **Prefix delegation, 40 pods per node** | Without it the VPC CNI fits 17 pods on a t3.medium; this stack needs about 22 per node. 40 leaves room without letting one node take more pods than its memory holds. | Nothing measurable: each node reserves 542 MiB either way, sized for 17 pods, and has 3,293 MiB allocatable. |
 | **IMDSv2 with hop limit 1** | Pods can't reach the node's IAM role, as on k3s. | Controllers that read instance metadata need their region and VPC passed in: the load balancer controller gets them in its values. |
 | **EKS Pod Identity** for workloads | Short-lived credentials per service account: the EBS CSI driver, the load balancer controller, and the Postgres pods' backup sidecar, instead of k3s's static key. | A NetworkPolicy that lets the Postgres pods reach the agent on each node (169.254.170.23:80). |
@@ -399,7 +400,8 @@ What each showed, against what was expected before running:
 - **Karpenter couldn't tell the zone was gone**, as expected. In run 2 the API's replacement and the controller's
   replacement didn't fit on the two nodes left, and Karpenter launched their node in the cut zone: with
   `DoNotSchedule` zone spreads, that was the only zone it counted as missing a pod. The node never joined, and
-  Karpenter deleted it after its 15-minute registration timeout.
+  Karpenter deleted it after its 15-minute registration timeout. Since then, placeholder pods hold room in every zone
+  for such pods (the Choices table); not yet tested in a run.
 - **A zonal shift doesn't fix that, it stops everything.** In run 3, 48 s after the shift started, EKS cordoned the
   zone's node and Kubernetes cancelled the evictions of all its pods. The EKS docs say so ("Pods are not evicted from
   the nodes"). That suits a zone that is degraded but running. For a zone that is gone, its single-replica pods stay

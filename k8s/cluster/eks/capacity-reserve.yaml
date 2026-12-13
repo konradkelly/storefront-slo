@@ -1,0 +1,81 @@
+# Room held free in every zone, for the pods a failed zone loses (the zone-failure experiment, docs/eks.md).
+#
+# In run 2 (2026-12-11) the two nodes left had no memory for the failed zone's API pod and Envoy Gateway controller
+# (384Mi + 256Mi), so both stayed Pending for the whole 20 minutes. Karpenter couldn't help: it doesn't know a zone
+# is gone, and launched their node into the failed zone, where it never joined.
+#
+# So one placeholder per zone holds 768Mi, enough for both of those, at a priority below every real pod. When a pod
+# can't be scheduled, the scheduler evicts a placeholder in a zone the pod may use and starts the pod in its room at
+# once, with no new node. The evicted placeholder goes Pending, and Karpenter launches a node for it, wherever: if
+# that's the failed zone, nothing real is waiting on it. A rollout's extra pods take room from them the same way.
+#
+# What it costs: on a normal day the placeholders need 2.3 GiB across the three nodes. Where a node group node has
+# no room for its zone's placeholder, Karpenter runs one more t3.medium for it, $0.0416/hr each, at most three.
+# Measure where they land after an eks-up, and size them down if they cost a node each.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: capacity-reserve
+# Below the default of 0 that every pod without a class gets, so any real pod may take a placeholder's room.
+value: -10
+globalDefault: false
+# A placeholder never evicts anything itself, not even another placeholder.
+preemptionPolicy: Never
+description: Placeholders holding room for a failed zone's pods (k8s/cluster/eks/capacity-reserve.yaml)
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: capacity-reserve
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: capacity-reserve
+  namespace: capacity-reserve
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: capacity-reserve
+  template:
+    metadata:
+      labels:
+        app: capacity-reserve
+    spec:
+      priorityClassName: capacity-reserve
+      # Exits at once when evicted, so its room is free for the pod waiting on it.
+      terminationGracePeriodSeconds: 0
+      automountServiceAccountToken: false
+      # One per zone. A failed zone's tainted node doesn't count, so the two others keep theirs.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels:
+              app: capacity-reserve
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65535
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: pause
+          image: registry.k8s.io/pause:3.10.2
+          resources:
+            # Memory was the shortage in run 2 ("2 Insufficient memory"); CPU wasn't.
+            requests:
+              cpu: 50m
+              memory: 768Mi
+            limits:
+              memory: 768Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
