@@ -167,14 +167,17 @@ The clusters never connect to each other: all replication goes through S3.
    short.
 2. It demotes the primary. Postgres stops writes, archives its last WAL and writes a *demotion token*: its last
    position, timeline and system identifier.
-3. It promotes the replica with that token. CloudNativePG replays up to the token's position before promoting, so
+3. It waits until the replica has replayed up to the token's position, then compares every row on both sides
+   while neither can take writes. (Until 2026-12-12 it compared after promotion, and new writes from a running load
+   test looked like lost data.)
+4. It promotes the replica with that token. CloudNativePG replays up to the token's position before promoting, so
    nothing written before the demotion is lost. Without the token it would be a failover, and the old primary would
    have to be rebuilt.
-4. It compares every row on both sides, takes a base backup on the new timeline, and checks that the old primary
-   replays the new one's archive. That last check is what makes switching back possible.
+5. It takes a base backup on the new timeline, and checks that the old primary replays the new one's archive. That
+   check is what makes switching back possible.
 
 `primary` and the token are per-cluster overrides on the storefront Argo CD Application, not git, because steps 2
-and 3 must reach the two clusters in order. The root app leaves that field alone, so the override survives Argo CD
+and 4 must reach the two clusters in order. The root app leaves that field alone, so the override survives Argo CD
 and reruns of `make up`/`make eks-up`. The soak drill now removes only its own patch from the same list.
 
 **Before a nightly destroy, switch back to k3s.** `make up` restores k3s from its own archive, which holds nothing
@@ -371,9 +374,7 @@ Cut the zone that holds the database primary, which `plan` shows. Start a zonal 
 Before merging this slice, apply the bootstrap change (`terraform -chdir=terraform/aws/bootstrap apply`): the
 nightly destroy's role may now delete the `storefront-eks-*` instance profile, and fails without it.
 
-It needs EKS's database to be the primary (`db-switchover.sh eks`), or checkouts would fail regardless. Switch the
-database before starting k6: with k6 already running, the k3s app writes to EKS's database in the seconds after
-promotion, and the switchover's data check stops on the new rows. Then run k6 through the name in another terminal, as
+It needs EKS's database to be the primary (`db-switchover.sh eks`), or checkouts would fail regardless. Then run k6 through the name in another terminal, as
 for the ramp, and give EKS weight 100 (`bash scripts/traffic-ramp.sh 100`). The script runs a prober through each of the
 NLB's three addresses, and logs a state line every 30 s plus events: a node's Ready changing, each Karpenter node claim,
 and a change of database primary. At the end it saves the placement before, during and after, the events, Karpenter's
@@ -413,12 +414,15 @@ What each showed, against what was expected before running:
 - **Monitoring is where the expectation was wrong.** Prometheus and Alertmanager keep their data in an emptyDir, not
   on a zonal volume, but both are StatefulSets, and a StatefulSet doesn't replace a pod on an unreachable node at all.
   In run 1 Prometheus was in the cut zone and measured nothing for 20 minutes. In run 3 Alertmanager was, and no alert
-  could have been sent.
+  could have been sent. Since then there are two Alertmanagers in different zones (`kps-values-eks.yaml`). Prometheus
+  stays one, and the [zone outage runbook](runbooks/ZoneOutage.md) has the steps that let it start elsewhere.
 
 Fixed during the runs: the probers got no zone names in run 1, because `aws.exe` ends some output lines with a
-carriage return; an `aws()` wrapper in the script strips it. Still to fix in the script: it doesn't record alert
-states, its API column reads the Argo Rollout's status (stale in run 3, when the Rollouts controller was in the cut
-zone), and `plan` lists only some namespaces. The postmortem has the full list of follow-ups.
+carriage return; an `aws()` wrapper in the script strips it. Fixed after the runs: the state line now shows the
+alerts firing and how many Alertmanagers are ready, its API column counts ready pods instead of reading the Argo
+Rollout's status (stale in run 3, when the Rollouts controller was in the cut zone), and `plan` lists every pod but
+DaemonSets', marking those nothing replaces while their zone is gone. The postmortem has the full list of
+follow-ups.
 
 ## What `make eks-down` cleans up
 
