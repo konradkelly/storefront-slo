@@ -185,10 +185,10 @@ controllers with a zone spread and a PDB of 1 (`k8s/platform/values-eks.yaml`).
 |--------|------|-------|----------|
 | Two Envoy Gateway controllers, zone spread, PDB of 1 | prevent | | done, 9260dc4 |
 | Probers named by zone: strip `aws.exe`'s carriage returns | process | | done, 9260dc4 |
-| Alertmanager: 2 replicas across zones (also an item from the [k3s control-plane stop](2026-10-29-k3s-control-plane-stop.md)) | detect | | |
-| Prometheus: 2 replicas across zones, or accept losing it with a zone, and say so in eks.md | detect | | |
+| Alertmanager: 2 replicas across zones, with a PDB (also an item from the [k3s control-plane stop](2026-10-29-k3s-control-plane-stop.md)). EKS only, `k8s/monitoring/kps-values-eks.yaml` | detect | | branch feat/eks-zone-followups |
+| Prometheus: kept at one, and documented in `kps-values-eks.yaml`. A second doubles its memory and what Grafana Cloud receives, and needs deduplicating. The runbook below lets it restart elsewhere | detect | | branch feat/eks-zone-followups |
 | Room for evicted pods when a zone is gone: placeholder pods holding 768Mi per zone at a priority below every real pod (`k8s/cluster/eks/capacity-reserve.yaml`). `ScheduleAnyway` was rejected: Karpenter treats a preference as required while it can be met, and to Karpenter a node in the failed zone looks launchable. Not yet tested on AWS | prevent | | branch feat/eks-zone-followups |
-| Runbook: a zonal shift is for a degraded zone. For a zone that is gone, use the `node.kubernetes.io/out-of-service` taint on its nodes instead, which releases StatefulSet pods and lets evicted pods move | mitigate | | |
-| `eks-zone-failure.sh`: record alert states; read the API's ready pods, not the Rollout's status; `plan` lists every namespace | detect | | |
-| `db-switchover.sh`: don't fail the data check on rows written after promotion (compare at the demotion position, or tell the user to stop k6 first) | process | | |
+| Runbook [ZoneOutage](../runbooks/ZoneOutage.md): a zonal shift for a degraded zone; for a zone that is gone, the shift, stopping its nodes, and the `node.kubernetes.io/out-of-service` taint, which releases StatefulSet pods. Not yet tested | mitigate | | branch feat/eks-zone-followups |
+| `eks-zone-failure.sh`: record alert states and ready Alertmanagers; read the API's ready pods, not the Rollout's status; `plan` lists every pod but DaemonSets' and marks those that stay with their zone | detect | | branch feat/eks-zone-followups |
+| `db-switchover.sh`: compare the data before promotion, once the replica has replayed to the demotion token's checkpoint, so writes after promotion can't look like lost rows | process | | branch feat/eks-zone-followups |
 | Run once more with an Envoy proxy in the cut zone, to measure the NLB dropping a target | process | | |

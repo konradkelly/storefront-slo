@@ -58,21 +58,32 @@ restore() {
 # zone_of <node>: its zone, from the label the cloud provider sets.
 zone_of() { k get node "$1" -o jsonpath='{.metadata.labels.topology\.kubernetes\.io/zone}' 2>/dev/null; }
 
-# Every pod with its node's zone: "zone namespace/pod node".
+# Every pod with its node's zone: "zone namespace/pod node owner-kind phase".
 placement() {
-  awk 'NR == FNR { zone[$1] = $2; next } { print (($3 in zone) ? zone[$3] : "unscheduled"), $1 "/" $2, $3 }' \
+  awk 'NR == FNR { zone[$1] = $2; next } { print (($3 in zone) ? zone[$3] : "unscheduled"), $1 "/" $2, $3, $4, $5 }' \
     <(k get nodes -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.labels.topology\.kubernetes\.io/zone}{"\n"}{end}') \
-    <(k get pods -A --no-headers -o custom-columns=NS:.metadata.namespace,P:.metadata.name,N:.spec.nodeName) | sort
+    <(k get pods -A --no-headers -o custom-columns=NS:.metadata.namespace,P:.metadata.name,N:.spec.nodeName,O:.metadata.ownerReferences[0].kind,S:.status.phase) | sort
+}
+
+# What a zone would take with it, from placement's lines: every pod except DaemonSets' (each node runs its own) and
+# finished Jobs'. Until 2026-12-12 this listed some namespaces only, and missed KEDA and cert-manager in run 1's zone.
+# Marks the pods nothing replaces while their node is unreachable: a StatefulSet waits for the old pod to be confirmed
+# gone (Prometheus, run 1), and a database instance for its volume. With group=1, a zone heading before each zone.
+losses() {
+  awk -v group="${1:-0}" '$4 != "DaemonSet" && $5 != "Succeeded" && $5 != "Failed" {
+    if (group && $1 != last) { print "  " $1; last = $1 }
+    note = ($4 == "StatefulSet") ? "   (StatefulSet: not replaced until the zone returns)" : \
+           ($4 == "Cluster") ? "   (database instance: its volume stays in the zone)" : ""
+    print "    " $2 note
+  }'
 }
 
 plan() {
   echo "== Nodes"
   k get nodes -L topology.kubernetes.io/zone -L karpenter.sh/nodepool --no-headers |
     awk '{printf "  %-45s %-8s %s %s\n", $1, $2, $6, ($7 ? "karpenter" : "node group")}'
-  echo "== What each zone would take with it (the storefront, the database, monitoring, and the controllers)"
-  placement | grep -E ' (storefront|monitoring|kube-system|cnpg-system|envoy-gateway-system|argocd)/' |
-    grep -vE '/(aws-node|kube-proxy|ebs-csi-node|eks-pod-identity-agent|kps-prometheus-node-exporter)-' |
-    awk '{ if ($1 != last) { print "  " $1; last = $1 } print "    " $2 }'
+  echo "== What each zone would take with it (every pod but DaemonSets')"
+  placement | losses 1
   echo "== The database"
   k -n storefront get cluster storefront-db -o jsonpath='  primary {.status.currentPrimary}, {.status.readyInstances}/{.status.instances} ready{"\n"}'
   k -n storefront get pvc -o custom-columns=PVC:.metadata.name,ZONE:.metadata.annotations.volume\\.kubernetes\\.io/selected-node --no-headers |
@@ -122,23 +133,47 @@ trap 'exit 130' INT TERM
 
 placement > "$out/placement-before.txt"
 event "zone $zone ($az_id), subnet $subnet; it holds:"
-grep "^$zone " "$out/placement-before.txt" | grep -E ' (storefront|monitoring|kube-system|cnpg-system|argocd)/' |
-  grep -vE '/(aws-node|kube-proxy|ebs-csi-node|eks-pod-identity-agent|kps-prometheus-node-exporter)-' |
-  awk '{print "    " $2}'
+grep "^$zone " "$out/placement-before.txt" | losses
 
-# One state line: nodes by zone, Karpenter's node claims, API replicas, the database, Pending pods, and each
-# prober's latest 10 s window. Events for the changes worth a timestamp: a node's Ready, a new node claim, the primary.
+# The API's ready pods out of the replicas it should have. From the pods, which the control plane marks not ready
+# when their node stops answering, not from the Rollout's status: in run 3 the Argo Rollouts controller was in the cut
+# zone, and its status said 3/3 for 20 minutes with 2 pods working.
+api_ready() {
+  local ready
+  ready=$(k -n storefront get pods -l app=storefront-api \
+    -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}') || return 1
+  echo "$(grep -c True <<<"$ready")/$(k -n storefront get rollout storefront-api -o jsonpath='{.spec.replicas}')"
+}
+# The alerts firing in Prometheus, as name/severity, through the API server's service proxy; "-" when Prometheus
+# doesn't answer (it may be in the cut zone). Watchdog and InfoInhibitor always fire, so they're left out.
+firing() {
+  k get --raw /api/v1/namespaces/monitoring/services/prometheus-operated:web/proxy/api/v1/alerts 2>/dev/null |
+    python -c '
+import json, sys
+alerts = json.load(sys.stdin)["data"]["alerts"]
+names = sorted({a["labels"]["alertname"] + "/" + a["labels"].get("severity", "-") for a in alerts
+                if a["state"] == "firing" and a["labels"]["alertname"] not in ("Watchdog", "InfoInhibitor")})
+print(",".join(names) or "none")' 2>/dev/null || echo -
+}
+
+# One state line: nodes by zone, Karpenter's node claims, API pods, the database, Pending pods, the alerts firing, how
+# many Alertmanagers are ready to send them, and each prober's latest 10 s window. Events for the changes worth a
+# timestamp: a node's Ready, a new node claim, the primary, the set of alerts firing.
 declare -A seen_ready seen_claim
-last_primary=""
+last_primary="" last_alerts=""
 state() {
-  local nodes claims api db primary pending p line name ready claim now_claims=" "
+  local nodes claims api db primary pending alerts am p line name ready claim now_claims=" "
   nodes=$(k get nodes --no-headers -L topology.kubernetes.io/zone 2>/dev/null | awk '{printf "%s:%s ", substr($6, length($6)), $2}') || true
   # name zone Registered Initialized, one claim a line
   claims=$(k get nodeclaims -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.labels.topology\.kubernetes\.io/zone} {.status.conditions[?(@.type=="Registered")].status} {.status.conditions[?(@.type=="Initialized")].status}{"\n"}{end}' 2>/dev/null)
-  api=$(k -n storefront get rollout storefront-api -o jsonpath='{.status.readyReplicas}/{.spec.replicas}' 2>/dev/null)
+  api=$(api_ready 2>/dev/null)
   db=$(k -n storefront get cluster storefront-db -o jsonpath='{.status.currentPrimary} {.status.readyInstances}/{.status.instances}' 2>/dev/null)
   pending=$(k get pods -A --field-selector=status.phase=Pending --no-headers 2>/dev/null | wc -l)
+  alerts=$(firing)
+  am=$(k -n monitoring get pods -l app.kubernetes.io/name=alertmanager \
+    -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null | grep -c True)
   line="$(ts) STATE nodes ${nodes:-API unreachable}| claims $(echo "$claims" | grep -c .) | api ${api:--} | db ${db:--} | pending $pending"
+  line+=" | alerts $alerts, $am alertmanager(s) ready"
   for p in "${probers[@]}"; do
     line+=" | $p $(grep window "$out/prober-$p.log" | tail -1 | cut -d' ' -f3-4)"
   done
@@ -156,6 +191,10 @@ state() {
   for name in "${!seen_claim[@]}"; do
     [[ "$now_claims" == *" $name "* ]] || { event "nodeclaim $name gone"; unset "seen_claim[$name]"; }
   done
+  if [ "$alerts" != "$last_alerts" ]; then
+    event "alerts firing: $alerts"
+    last_alerts=$alerts
+  fi
   primary=${db%% *}
   if [ -n "$primary" ] && [ "$primary" != "$last_primary" ]; then
     [ -z "$last_primary" ] || event "database primary $last_primary -> $primary"

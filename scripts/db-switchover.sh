@@ -10,10 +10,12 @@
 #      replica has replayed past that point from S3;
 #   2. demote the old primary (its `replica.primary` names the other cluster). It stops writes, archives its last WAL
 #      and writes a demotion token: its last position, timeline and system identifier;
-#   3. promote the new primary with that token. CloudNativePG first replays up to the token's position, so nothing
-#      written before the demotion is lost, then promotes. Without a token it would fail over instead, and the old
-#      primary would have to be rebuilt;
-#   4. compare the data on both sides, take a base backup on the new timeline, and check the old primary replays it.
+#   3. wait until the replica has replayed up to the token's position and compare every row on both sides, while
+#      nothing can write to either;
+#   4. promote the new primary with that token. CloudNativePG replays up to the token's position first, so nothing
+#      written before the demotion is lost. Without a token it would fail over instead, and the old primary would
+#      have to be rebuilt;
+#   5. take a base backup on the new timeline, and check the old primary replays it.
 #
 # `primary` and the token are overrides on each cluster's storefront Argo CD Application (spec.source.kustomize
 # .patches), not git, because steps 2 and 3 must reach the two clusters in that order. The root app leaves that field
@@ -54,6 +56,8 @@ replayed_past() { [ "$(sql "$1" "select pg_last_wal_replay_lsn() >= '$2'::pg_lsn
 is_replica() { [ "$(in_recovery "$1")" = t ]; }
 demotion_token() { kc "$1" -n storefront get cluster storefront-db -o jsonpath='{.status.demotionToken}'; }
 has_token() { [ -n "$(demotion_token "$1")" ]; }
+# The token is base64 JSON (CloudNativePG v1.30, pkg/utils/parser.go); this is its shutdown checkpoint's position.
+token_redo() { base64 -d <<<"$1" | python -c 'import json, sys; print(json.load(sys.stdin)["latestCheckpointREDOLocation"])'; }
 backup_phase() { kc "$1" -n storefront get backup "$2" -o jsonpath='{.status.phase}'; }
 started_at() { sql "$1" 'select extract(epoch from pg_postmaster_start_time())::int'; }
 restarted_since() { local t; t=$(started_at "$1") && [ "$t" -gt "$2" ]; }
@@ -182,20 +186,27 @@ wait_for 300 "$from back up as a replica" is_replica "$from"
 before=$(fingerprint "$from")
 echo "   $from at demotion: $before"
 
+say "Comparing with $to before promoting it"
+# Compared while $to is still a read-only replica, so nothing can write in between. After promotion the app writes
+# within seconds, and on 2026-12-12, with k6 running, 2 new cart items made this check fail on data that was fine.
+# Every row $from wrote comes before the shutdown checkpoint in its token; CloudNativePG replays that far before it
+# promotes anyway, so waiting for it here costs no extra time.
+redo=$(token_redo "$token")
+wait_for 900 "$to replayed past $from's last checkpoint ($redo)" replayed_past "$to" "$redo"
+after=$(fingerprint "$to")
+echo "   $to before promotion: $after"
+if [ "$before" != "$after" ]; then
+  echo "DATA DIFFERS between the demoted $from and $to after replaying everything $from wrote. Nothing was promoted:" >&2
+  echo "both databases are replicas and writes are stopped. $from has every row; find the gap before promoting $to." >&2
+  exit 1
+fi
+echo "   same data on both sides"
+
 say "Promoting $to with the token"
 override "$to" "$to" "$token"
 wait_for 900 "$to promoted" is_primary "$to"
 echo "   writes stopped for $(($(now) - stopped))s"
 promoted_start=$(started_at "$to")
-after=$(fingerprint "$to")
-echo "   $to after promotion: $after"
-if [ "$before" != "$after" ]; then
-  # The app on $to can write from the moment of promotion, so with traffic on $to a difference can be a new write.
-  echo "DATA DIFFERS between the demoted $from and the promoted $to. Unless $to's app wrote in the seconds since" >&2
-  echo "promotion, rows were lost: stop and look before writing anything." >&2
-  exit 1
-fi
-echo "   same data on both sides"
 sql "$to" 'select txid_current()' >/dev/null && echo "   $to accepts writes"
 # The token is only read at promotion. Keep `primary` (or nothing, when it's what git says).
 override "$to" "$to"

@@ -6,5 +6,28 @@ prometheus:
     # send at once.
     externalLabels:
       cluster: eks-aws
+  # One Prometheus, on purpose. A second would double the memory (600Mi each) and the series sent to Grafana Cloud,
+  # and the two would need deduplicating. It keeps its data in an emptyDir, but as a StatefulSet pod it isn't replaced
+  # while its node is unreachable, so it goes with its zone (zone-failure run 1) until the zone returns or someone
+  # follows docs/runbooks/ZoneOutage.md, which lets it start elsewhere. What it sent before is in Grafana Cloud.
+
+# Two Alertmanagers in different zones. In zone-failure run 3 (2026-12-12) the only one was in the failed zone, and as
+# a StatefulSet pod it wasn't replaced: no alert could have been sent for 20 minutes. Prometheus sends every alert to
+# both, and they agree among themselves (gossip on port 9094) so a notification goes out once.
+alertmanager:
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+  alertmanagerSpec:
+    replicas: 2
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: DoNotSchedule
+        nodeTaintsPolicy: Honor
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: alertmanager
+
 # No Grafana image renderer: the hourly dashboard snapshots (k8s/monitoring/grafana-snapshots.yaml) are k3s only so
 # far. On EKS the upload would use Pod Identity instead of the static key.
