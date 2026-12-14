@@ -28,6 +28,7 @@ k8s/cluster/eks           the Gateway behind an NLB (k8s/gateway/gateway-eks.yam
                           Karpenter's NodePool
 k8s/overlays/eks          the k3s overlay, with backups through Pod Identity to eks/ in the bucket, and the
                           database as the k3s database's replica
+terraform/aws/loadgen     make loadgen-up / make loadgen-down: one small instance running k6 for the cutover and soak
 ```
 
 ## Using it
@@ -43,6 +44,7 @@ make eks-up      # the cluster (15-20 minutes), then Argo CD installs the platfo
 make peering-up  # peer the two VPCs, so the k3s app can write to the EKS database (the cutover)
 bash scripts/db-switchover.sh eks   # make the EKS database the primary; `... k3s` switches back
 make ramp        # then move traffic to EKS by DNS weight (below, "The traffic ramp")
+make loadgen-up  # k6 on EC2 instead of your laptop, for the cutover and its soak (below, "The load generator")
 make eks-down    # about 15 minutes
 make eks-plan    # what would change, without changing it
 bash scripts/netpol-check.sh eks   # the NetworkPolicies, enforced by the VPC CNI, and the Gateway through the NLB
@@ -72,6 +74,7 @@ as k3s, and `make keep HOURS=…` keeps both.
 | The NLB's 3 Elastic IPs | $0.015/hr |
 | Postgres's 2 × 1 GiB gp3 volumes | under $0.001/hr |
 | **Total** | **about $0.35/hr, $8.50/day** |
+| The load generator, only while it's up (`make loadgen-up`) | $0.026/hr: a t3.small and its public IPv4 |
 | Karpenter's nodes, only while it has launched some | $0.0416/hr each, at most 3 (the NodePool's limit). The zone placeholders may keep up to three running (below) |
 
 The domain costs whether or not anything is up: the `.click` registration ($3/year) and its hosted zone
@@ -272,8 +275,8 @@ proportion to their weights:
   only delete A records on this one name (`terraform/aws/bootstrap`).
 - **Terraform sets the weight once**; [scripts/traffic-ramp.sh](../scripts/traffic-ramp.sh) owns it after that
   (`ignore_changes`), so rerunning `make up` mid-ramp doesn't move traffic back.
-- **TTL 10 s.** The load balancers admit only your IP, so the only client is k6 on your machine, behind one
-  resolver. It gets one answer per TTL: a 10-minute step makes about 60 lookups, so the split it gets is close to
+- **TTL 10 s.** The load balancers admit only your IP and the load generator's, so the only client is k6, on one of
+  the two, behind one resolver. It gets one answer per TTL: a 10-minute step makes about 60 lookups, so the split it gets is close to
   the weight, though not exact. k6 needs `DNS_TTL=10s` to look the name up again (by default it caches for 5 minutes)
   and to open new connections each session, because a kept-alive connection never moves.
 - **No Route 53 health checks.** AWS's checkers would need the load balancers opened to their address ranges, and
@@ -297,9 +300,8 @@ k3s's next restore misses everything it wrote. The cutover runs with `make keep 
 
 ```bash
 make keep HOURS=30
+make load DURATION=30h                  # k6 on the load generator (below), all on k3s for now
 bash scripts/db-switchover.sh eks       # the database first; traffic still all on k3s
-MSYS_NO_PATHCONV=1 docker run --rm -e BASE_URL=http://storefront-slo.click -e DNS_TTL=10s -e DURATION=60m \
-  -v "$(cygpath -w "$PWD/loadtest"):/scripts:ro" grafana/k6:2.3.0 run /scripts/checkout.js   # in its own terminal
 make ramp                               # 10 -> 50 -> 100, about 30 minutes
 # rollback: make ramp PERCENT=0, then bash scripts/db-switchover.sh k3s
 ```
@@ -329,6 +331,50 @@ stopped for 46 s, against 34-44 s for part 1's switchovers. The data matched on 
 hash of every row), and EKS replayed k3s's new timeline (24) within 6 s. Both storefront Applications were left with
 no overrides. k6's hour had ended by then, so this switchover ran without load: what clients see during those 46 s
 under traffic is still unmeasured.
+
+### The load generator
+
+The cutover's soak runs for a day, longer than a laptop should have to stay on and awake. So k6 runs on a small
+instance instead ([terraform/aws/loadgen](../terraform/aws/loadgen), [scripts/loadgen.sh](../scripts/loadgen.sh)),
+and the laptop is needed only for the cutover's scripts, about 15 minutes:
+
+```bash
+make loadgen-up                        # first: make up and make eks-up admit its address (3-4 minutes)
+make up && make eks-up                 # or rerun them, if they were already up
+make load DURATION=30h                 # bash scripts/loadgen.sh start 30h; VUS=, PROFILE=, BASE_URL= optional
+bash scripts/loadgen.sh status         # running or not, its settings, its last log lines
+bash scripts/loadgen.sh stop
+make loadgen-down                      # or let the nightly destroy take it
+```
+
+- **One t3.small in its own VPC**, with an Elastic IP and no inbound rule at all. `loadgen.sh` runs its commands
+  through SSM Run Command, with your AWS login, so there's no SSH key. $0.026/hr, and the nightly destroy removes it
+  like the clusters, unless `make keep`.
+- **The allowlists.** `make up` and `make eks-up` look up its address by its tag and admit it next to yours, on HTTP
+  only: the k3s security group's port 80 (`http_cidrs`) and EKS's NLB (`adminCidrs`). The Kubernetes APIs stay yours
+  only. A load generator that comes up after a cluster isn't admitted until that cluster's up script runs again, and
+  `loadgen.sh start` says so (its first GET times out). One that goes away stays on the lists until the next run.
+- **k6 is pinned**, v2.3.0 as everywhere else, checked against the release's SHA-256, and `loadtest/checkout.js` is
+  copied in at `terraform apply`: a changed test means a new instance (the address stays).
+- **k6 runs as a systemd service**, with `DNS_TTL=10s` as on the laptop. If it fails, it restarts after 30 s, and the
+  duration starts over. That covers a cluster not yet admitting it: the test's setup gives up after 30 s without a 200.
+  A run that ends normally stays stopped. No end-of-test summary and no thresholds, so k6 doesn't keep 30 hours of
+  timing samples in memory.
+- **Its metrics go to Grafana Cloud**, with the credentials `secrets-push.sh` put in Parameter Store, read when k6
+  starts, never in user data. Trends go as p95, p99 and max, as the in-cluster k6 Job sends them, and every series
+  carries `source="loadgen"`: `sum by (status) (rate(k6_http_reqs_total{source="loadgen"}[5m]))` is the soak from
+  the client's side, which no cluster's Prometheus sees, and survives either cluster going down. Expect a few hundred
+  series.
+- **Load during the switchover is fine now**: `db-switchover.sh` compares the data before promoting, with writes
+  stopped on both sides. So start the load first, and the switchover's pause in writes is finally measured under
+  traffic.
+
+The laptop's k6 still works for a short run, from the repo root:
+
+```bash
+MSYS_NO_PATHCONV=1 docker run --rm -e BASE_URL=http://storefront-slo.click -e DNS_TTL=10s -e DURATION=60m \
+  -v "$(cygpath -w "$PWD/loadtest"):/scripts:ro" grafana/k6:2.3.0 run /scripts/checkout.js
+```
 
 Then the zone-failure experiment (below). Still to do: the cutover's review and a day on EKS without burn-rate alerts
 before retiring k3s.

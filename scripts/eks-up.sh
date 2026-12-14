@@ -87,8 +87,11 @@ step "Argo CD, then the platform and the storefront from git"
 # The NLB gets the Elastic IPs Terraform made, so its address is known now, before it exists. The monitoring UIs use
 # sslip.io: <name>.<ip>.sslip.io resolves to <ip> without any DNS setup.
 nlb_ip=$(tf output -raw nlb_public_ip)
+# The NLB admits your IP, and the load generator's if it's up (scripts/loadgen.sh). The API endpoint stays yours only.
+lg_ip=$(loadgen_ip)
+echo "The NLB admits $my_ip/32${lg_ip:+ and the load generator, $lg_ip/32}"
 DOMAIN="$nlb_ip.sslip.io" GRAFANA_CLOUD_URL="$gc_url" VPC_ID="$(tf output -raw vpc_id)" \
-  NLB_EIP_ALLOCATIONS="$(tf output -raw nlb_eip_allocation_ids)" ADMIN_CIDR="$my_ip/32" \
+  NLB_EIP_ALLOCATIONS="$(tf output -raw nlb_eip_allocation_ids)" ADMIN_CIDRS="$my_ip/32${lg_ip:+ $lg_ip/32}" \
   bash scripts/argocd-up.sh eks
 
 step "done"

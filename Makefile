@@ -3,7 +3,7 @@
 
 SHELL := bash
 
-.PHONY: help up down plan wipe-db keep unkeep kind-up argocd-kind eks-up eks-down eks-plan peering-up peering-down ramp
+.PHONY: help up down plan wipe-db keep unkeep kind-up argocd-kind eks-up eks-down eks-plan peering-up peering-down ramp loadgen-up loadgen-down load
 
 help:
 	@echo "make up            k3s on EC2 (Phase 4a): terraform apply, then Argo CD installs the rest. Costs ~\$$0.19/hr."
@@ -20,6 +20,9 @@ help:
 	@echo "make peering-up    peer the k3s and EKS VPCs, so the k3s app can write to the EKS database (the cutover)"
 	@echo "make peering-down  remove the peering (both down targets do this first)"
 	@echo "make ramp          move traffic to EKS by DNS weight, 10 -> 50 -> 100%, watching both SLOs (PERCENT=n: one step)"
+	@echo "make loadgen-up    the k6 load generator on EC2, for the cutover and soak (before make up / eks-up). ~\$$0.026/hr"
+	@echo "make load DURATION=30h  start k6 on it (VUS, PROFILE, BASE_URL optional); bash scripts/loadgen.sh status|stop"
+	@echo "make loadgen-down  destroy the load generator"
 
 up:
 	bash scripts/k3s-up.sh
@@ -69,3 +72,13 @@ peering-down:
 
 ramp:
 	bash scripts/traffic-ramp.sh $(PERCENT)
+
+loadgen-up:
+	bash scripts/loadgen.sh up
+
+loadgen-down:
+	bash scripts/loadgen.sh down
+
+load:
+	@test -n "$(DURATION)" || { echo "usage: make load DURATION=30h"; exit 1; }
+	bash scripts/loadgen.sh start $(DURATION)

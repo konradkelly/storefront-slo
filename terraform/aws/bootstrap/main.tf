@@ -166,14 +166,14 @@ data "aws_iam_policy_document" "github_trust" {
 
 resource "aws_iam_role" "github_k3s" {
   name                 = "storefront-k3s-github"
-  description          = "GitHub Actions (main branch) manages the k3s and EKS stacks: nightly destroy"
+  description          = "GitHub Actions (main branch) manages the k3s, EKS and load generator stacks: nightly destroy"
   assume_role_policy   = data.aws_iam_policy_document.github_trust.json
   max_session_duration = 3600
 }
 
-# Enough to refresh and destroy the k3s, EKS and peering stacks (terraform/aws/k3s, eks, peering), and nothing outside
-# them where IAM allows scoping: IAM, S3, SSM and EKS are limited to the stacks' names, and load balancers to the ones
-# the EKS cluster's controller tagged. EC2 is limited to the region, because many EC2 delete calls can't be scoped by
+# Enough to refresh and destroy the k3s, EKS, peering and load generator stacks (terraform/aws/k3s, eks, peering,
+# loadgen), and nothing outside them where IAM allows scoping: IAM, S3, SSM and EKS are limited to the stacks' names,
+# and load balancers to the ones the EKS cluster's controller tagged. EC2 is limited to the region, because many EC2 delete calls can't be scoped by
 # tag. Tighten further if this account ever holds anything that matters.
 data "aws_iam_policy_document" "github_k3s" {
   statement {
@@ -184,6 +184,7 @@ data "aws_iam_policy_document" "github_k3s" {
       "${aws_s3_bucket.state.arn}/k3s/*",
       "${aws_s3_bucket.state.arn}/eks/*",
       "${aws_s3_bucket.state.arn}/peering/*",
+      "${aws_s3_bucket.state.arn}/loadgen/*",
     ]
   }
   # The cluster and everything under it: node groups, add-ons, access entries, Pod Identity associations.
@@ -230,6 +231,8 @@ data "aws_iam_policy_document" "github_k3s" {
       "arn:aws:iam::${local.account_id}:role/storefront-eks-*",
       "arn:aws:iam::${local.account_id}:instance-profile/storefront-eks-*", # Karpenter's nodes (terraform/aws/eks/karpenter.tf)
       "arn:aws:iam::${local.account_id}:policy/storefront-eks-*",
+      "arn:aws:iam::${local.account_id}:role/storefront-loadgen",
+      "arn:aws:iam::${local.account_id}:instance-profile/storefront-loadgen",
     ]
   }
   # Read only, so CI can't delete the database's backups. The nightly destroy doesn't touch this bucket, and the

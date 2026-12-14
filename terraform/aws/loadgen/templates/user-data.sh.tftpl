@@ -1,0 +1,77 @@
+#!/bin/bash
+# First boot of the load generator (terraform/aws/loadgen): installs k6 and its service, and doesn't start it.
+# `bash scripts/loadgen.sh start <duration>` writes /etc/k6/run.env and starts it. Log: /var/log/storefront-loadgen-init.log
+set -euo pipefail
+exec > >(tee -a /var/log/storefront-loadgen-init.log) 2>&1
+echo "$(date -Is) start"
+
+# k6, pinned and checked. The instance gets its Elastic IP a few seconds after it starts, and has no way out before.
+cd /tmp
+for i in $(seq 60); do
+  curl -fsSL --connect-timeout 5 -o k6.tar.gz \
+    "https://github.com/grafana/k6/releases/download/v${k6_version}/k6-v${k6_version}-linux-amd64.tar.gz" && break
+  [ "$i" = 60 ] && { echo "k6 download failed for 5 minutes"; exit 1; }
+  sleep 5
+done
+echo "${k6_sha256}  k6.tar.gz" | sha256sum -c -
+tar -xzf k6.tar.gz
+install -m 0755 "k6-v${k6_version}-linux-amd64/k6" /usr/local/bin/k6
+rm -rf k6.tar.gz "k6-v${k6_version}-linux-amd64"
+/usr/local/bin/k6 version
+
+# The test, loadtest/checkout.js as it was at terraform apply.
+mkdir -p /opt/k6 /etc/k6
+echo '${checkout_js}' | base64 -d | gunzip > /opt/k6/checkout.js
+useradd --system --no-create-home --shell /sbin/nologin k6
+
+# The service's command. Grafana Cloud's remote-write URL and credentials come from Parameter Store at each start,
+# so they're never in user data, which anyone with ec2:DescribeInstanceAttribute can read.
+cat > /usr/local/bin/k6-run <<'EOF'
+#!/bin/bash
+set -euo pipefail
+param() {
+  aws ssm get-parameter --region ${region} --with-decryption --name "/storefront/grafana-cloud/$1" \
+    --query Parameter.Value --output text
+}
+url=$(param url)
+user=$(param user)
+token=$(param token)
+export K6_PROMETHEUS_RW_SERVER_URL=$url K6_PROMETHEUS_RW_USERNAME=$user K6_PROMETHEUS_RW_PASSWORD=$token
+exec /usr/local/bin/k6 run --quiet --no-color --out experimental-prometheus-rw --tag source=loadgen /opt/k6/checkout.js
+EOF
+chmod 0755 /usr/local/bin/k6-run
+
+# Restart on failure: checkout.js's setup() gives up after 30 s without a 200 (a load balancer that doesn't admit
+# this address yet, a name with no record), and a restart starts the duration over. A run that ends normally stays
+# stopped. Enabled by `loadgen.sh start`, so a reboot mid-soak picks it up again.
+cat > /etc/systemd/system/k6-load.service <<'EOF'
+[Unit]
+Description=k6 load on the storefront (scripts/loadgen.sh start)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=k6
+EnvironmentFile=/etc/k6/run.env
+# The client's view in Grafana Cloud: trends as these stats per push, as the in-cluster k6 Job sends them
+# (k8s/loadtest/k6-job.yaml). No end-of-test summary and no thresholds, so k6 doesn't keep every timing sample in
+# memory for 30 hours.
+Environment="K6_PROMETHEUS_RW_TREND_STATS=p(95),p(99),max"
+Environment=K6_SUMMARY_MODE=disabled
+Environment=K6_NO_THRESHOLDS=true
+Environment=HOME=/var/lib/k6
+StateDirectory=k6
+WorkingDirectory=/var/lib/k6
+ExecStart=/usr/local/bin/k6-run
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+echo "$(date -Is) done"

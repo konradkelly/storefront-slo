@@ -9,6 +9,15 @@
 k() { kubectl --context "$CTX" "$@"; }
 step() { echo; echo "== $*"; }
 
+# The load generator's address (terraform/aws/loadgen, scripts/loadgen.sh), which the load balancers admit next to
+# yours; nothing when it isn't up. Found by its Elastic IP's Name tag, so no Terraform init.
+loadgen_ip() {
+  local ip
+  ip=$(aws ec2 describe-addresses --filters Name=tag:Name,Values=storefront-loadgen \
+    --query 'Addresses[0].PublicIp' --output text 2>/dev/null | tr -d '\r' || true)
+  if [[ $ip =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "$ip"; fi
+}
+
 # Slack webhook URLs for Alertmanager, from the gitignored alertmanager/secrets/ files. Mounted by
 # alertmanagerSpec.secrets in k8s/monitoring/kps-values.yaml.
 create_slack_secret() {

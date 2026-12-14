@@ -40,9 +40,12 @@ if ! tf state list 2>/dev/null | grep -qx aws_instance.server; then
   esac
 fi
 my_ip=$(curl -sf https://checkip.amazonaws.com | tr -d '[:space:]')
-echo "Kubernetes API and HTTP open to $my_ip/32 only"
+# HTTP also from the load generator, if it's up (scripts/loadgen.sh). The API stays yours only.
+lg_ip=$(loadgen_ip)
+echo "Kubernetes API and HTTP open to $my_ip/32 only${lg_ip:+; HTTP also to the load generator, $lg_ip/32}"
 # A tfvars file instead of -var: Git Bash would rewrite a "/32" argument as a Windows path.
-printf '{"admin_cidrs": ["%s/32"]}\n' "$my_ip" > terraform/aws/k3s/admin.auto.tfvars.json
+printf '{"admin_cidrs": ["%s/32"], "http_cidrs": [%s]}\n' "$my_ip" "${lg_ip:+\"$lg_ip/32\"}" \
+  > terraform/aws/k3s/admin.auto.tfvars.json
 tf apply -input=false -auto-approve
 server_ip=$(tf output -raw server_public_ip)
 region=$(tf output -raw region)
