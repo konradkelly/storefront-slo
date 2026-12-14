@@ -13,6 +13,15 @@ variable "admin_cidrs" {
   EOT
 }
 
+variable "http_cidrs" {
+  type        = list(string)
+  default     = []
+  description = <<-EOT
+    Who else may reach the Gateway (80), but not the API: the load generator (terraform/aws/loadgen), which
+    scripts/k3s-up.sh adds when it's up.
+  EOT
+}
+
 variable "k3s_version" {
   type        = string
   default     = "v1.34.12+k3s1" # same Kubernetes minor as kind (kindest/node v1.34) and kubectl

@@ -732,7 +732,9 @@ Details are in [eks.md](eks.md).
       cut zone; with two (commit 9260dc4), runs 2 and 3 failed for 80 s and 70 s. Karpenter launched its node into the
       cut zone (run 2), and a zonal shift stopped all evictions instead (run 3). Open: Alertmanager and Prometheus
       replicas, how evicted pods get capacity, and a run with an Envoy proxy in the cut zone.
-- [ ] Tear down the k3s environment only after a full day on EKS without burn-rate alerts.
+- [ ] Tear down the k3s environment only after a full day on EKS without burn-rate alerts. The day's load comes from
+      a k6 instance on EC2 (`make loadgen-up`, `make load DURATION=30h`; docs/eks.md, "The load generator"), so it
+      doesn't depend on a laptop staying on.
 
 **Done when:** Traffic is fully on EKS, the k3s Terraform is removed (or kept as a documented alternative), and the
 cutover has a written postmortem-style review, including how much budget it spent.

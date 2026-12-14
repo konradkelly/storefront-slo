@@ -82,13 +82,13 @@ resource "aws_vpc_security_group_ingress_rule" "api" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "http" {
-  for_each          = toset(var.admin_cidrs)
+  for_each          = toset(concat(var.admin_cidrs, var.http_cidrs))
   security_group_id = aws_security_group.nodes.id
   cidr_ipv4         = each.value
   ip_protocol       = "tcp"
   from_port         = 80
   to_port           = 80
-  description       = "Gateway (Envoy via ServiceLB) from admin"
+  description       = "Gateway (Envoy via ServiceLB) from admin or the load generator"
 }
 
 resource "aws_vpc_security_group_egress_rule" "all" {

@@ -4,7 +4,8 @@
 # Called by kind-up.sh and k3s-up.sh once the cluster and its Secrets exist; safe to rerun.
 #   bash scripts/argocd-up.sh          # kind
 #   bash scripts/argocd-up.sh k3s      # k3s on EC2 (k3s-up.sh sets DOMAIN, GRAFANA_CLOUD_URL and STOREFRONT_PATH)
-#   bash scripts/argocd-up.sh eks      # EKS (eks-up.sh also sets VPC_ID, NLB_EIP_ALLOCATIONS and ADMIN_CIDR)
+#   bash scripts/argocd-up.sh eks      # EKS (eks-up.sh also sets VPC_ID, NLB_EIP_ALLOCATIONS and ADMIN_CIDRS,
+#                                      # space-separated)
 # REVISION=<branch> makes every app track that branch instead of main. Push it first: Argo CD reads GitHub.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -39,6 +40,9 @@ k -n argocd rollout status deployment/argocd-server --timeout=600s
 k -n argocd rollout status deployment/argocd-repo-server --timeout=600s
 k -n argocd rollout status statefulset/argocd-application-controller --timeout=600s
 
+# ADMIN_CIDRS "a/32 b/32" as a YAML flow list's items: "a/32", "b/32".
+admin_cidrs=$(printf '"%s", ' ${ADMIN_CIDRS:-} | sed 's/, $//')
+
 # The root app is the one thing not in git: it says which cluster this is and carries the per-run values.
 cat <<EOF | k apply -f -
 apiVersion: argoproj.io/v1alpha1
@@ -61,7 +65,7 @@ spec:
         ${STOREFRONT_PATH:+storefrontPath: $STOREFRONT_PATH}
         ${VPC_ID:+vpcId: $VPC_ID}
         ${NLB_EIP_ALLOCATIONS:+nlbEipAllocations: "$NLB_EIP_ALLOCATIONS"}
-        ${ADMIN_CIDR:+adminCidrs: ["$ADMIN_CIDR"]}
+        ${ADMIN_CIDRS:+adminCidrs: [$admin_cidrs]}
   destination:
     server: https://kubernetes.default.svc
     namespace: argocd

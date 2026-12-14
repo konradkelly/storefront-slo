@@ -11,9 +11,12 @@
 # The rollback is the reverse: this with 0, then `bash scripts/db-switchover.sh k3s`, which refuses while EKS still
 # has weight.
 #
-# The traffic: both load balancers admit only your IP, so it's k6 on this machine, through the name. DNS_TTL makes k6
-# resolve the name again every 10 s (its default is 5 minutes), and gives each session new connections, because a
-# kept-alive connection never moves:
+# The traffic: both load balancers admit only your IP and the load generator's, so it's k6 on one of them, through
+# the name. DNS_TTL makes k6 resolve the name again every 10 s (its default is 5 minutes), and gives each session new
+# connections, because a kept-alive connection never moves. For the cutover and its soak, the load generator
+# (docs/eks.md, "The load generator"):
+#   make load DURATION=30h
+# or for a short run, on this machine:
 #   MSYS_NO_PATHCONV=1 docker run --rm -e BASE_URL=http://storefront-slo.click -e DNS_TTL=10s -e DURATION=60m \
 #     -v "$(cygpath -w "$PWD/loadtest"):/scripts:ro" grafana/k6:2.3.0 run /scripts/checkout.js
 # Start it a few minutes before the ramp, so both clusters' SLIs have a baseline. The ramp prints the split DNS
