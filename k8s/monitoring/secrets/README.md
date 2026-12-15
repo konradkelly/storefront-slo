@@ -26,3 +26,23 @@ Lets the k3s and EKS clusters' Prometheus copy their key metrics to Grafana Clou
 To view the data, import `grafana/dashboards/storefront.json` and `slo.json` into the Grafana Cloud stack
 (Dashboards → New → Import) and pick its Prometheus data source; both dashboards use a `datasource` variable.
 Every series carries `cluster="k3s-aws"`.
+
+## grafana-cloud-alerts.env
+
+Lets `python scripts/grafana_cloud_alerts.py apply` install the load generator's alert in Grafana Cloud
+(docs/eks.md, "The load generator"). Only that script reads it, on your machine; it doesn't go to Parameter Store.
+The token above can't do this: it only writes metrics.
+
+1. Open your stack's Grafana, `https://<your stack>.grafana.net`.
+2. **Administration → Users and access → Service accounts → Add service account**: any name, role **Editor**.
+3. **Add service account token**, with an expiry of a day or so: it's only needed while you run the script, and the
+   alert keeps working after it expires.
+4. Write the file:
+
+   ```
+   GRAFANA_URL=https://<your stack>.grafana.net
+   GRAFANA_SA_TOKEN=glsa_...
+   ```
+
+The script also stores the #alerts-page webhook (`alertmanager/secrets/slack-page-url`) in Grafana Cloud, as a
+contact point.
