@@ -1,0 +1,44 @@
+{
+  "title": "loadgen",
+  "interval": 60,
+  "rules": [
+    {
+      "uid": "storefront-loadgen-failing",
+      "title": "StorefrontLoadgenFailing",
+      "condition": "C",
+      "for": "1m",
+      "noDataState": "OK",
+      "execErrState": "Error",
+      "labels": { "severity": "page" },
+      "annotations": {
+        "summary": "Customers may not be getting through: the load generator's requests are failing",
+        "description": "{{ humanizePercentage $values.A.Value }} of k6's requests failed in the last 5 minutes. If no cluster alert fires with this one, suspect the way in: DNS or the load balancer.",
+        "runbook_url": "https://github.com/konradkelly/storefront-slo/blob/main/docs/runbooks/StorefrontLoadgenFailing.md"
+      },
+      "data": [
+        {
+          "refId": "A",
+          "relativeTimeRange": { "from": 300, "to": 0 },
+          "datasourceUid": "DATASOURCE_UID",
+          "model": {
+            "refId": "A",
+            "instant": true,
+            "range": false,
+            "expr": "(sum(increase(k6_http_reqs_total{source=\"loadgen\",expected_response=\"false\"}[5m])) or vector(0)) / sum(increase(k6_http_reqs_total{source=\"loadgen\"}[5m]))"
+          }
+        },
+        {
+          "refId": "C",
+          "relativeTimeRange": { "from": 0, "to": 0 },
+          "datasourceUid": "__expr__",
+          "model": {
+            "refId": "C",
+            "type": "threshold",
+            "expression": "A",
+            "conditions": [{ "evaluator": { "type": "gt", "params": [0.05] } }]
+          }
+        }
+      ]
+    }
+  ]
+}

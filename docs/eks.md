@@ -365,6 +365,14 @@ make loadgen-down                      # or let the nightly destroy take it
   carries `source="loadgen"`: `sum by (status) (rate(k6_http_reqs_total{source="loadgen"}[5m]))` is the soak from
   the client's side, which no cluster's Prometheus sees, and survives either cluster going down. Expect a few hundred
   series.
+- **One alert reads them**, in Grafana Cloud, because no cluster can see its own front door fail: with the load
+  balancer or the name broken, nothing arrives, so nothing counts as an error, and the synthetic probe starts inside
+  the cluster. [StorefrontLoadgenFailing](runbooks/StorefrontLoadgenFailing.md) pages #alerts-page when over 5% of
+  k6's requests failed in 5 minutes. `python scripts/grafana_cloud_alerts.py apply` installs it, once, with a token
+  of its own ([README](../k8s/monitoring/secrets/README.md)); `remove` deletes it.
+- **Counting a soak's failures** takes `max_over_time`, not `increase`: a few failures can arrive as one sample, and
+  `increase` sees no rise in one point. This is the count since k6 started, and "No data" means none:
+  `sum(max_over_time(k6_http_reqs_total{source="loadgen",expected_response="false"}[30h]))`.
 - **Load during the switchover is fine now**: `db-switchover.sh` compares the data before promoting, with writes
   stopped on both sides. So start the load first, and the switchover's pause in writes is finally measured under
   traffic.
