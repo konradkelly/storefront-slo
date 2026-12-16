@@ -26,9 +26,16 @@ The queries below are trimmed for reading. The real rules in
 [prometheus/rules/slo.yml](../prometheus/rules/slo.yml) also filter on `application="storefront-api"`, so another
 service's `http_server_requests` metrics in the same Prometheus can't leak into these SLIs.
 
-The `or vector(0)` on 5xx terms matters. Micrometer creates a `status="500"` series only after the first 500.
-Until then, `sum()` over it returns nothing rather than 0, and `nothing + x` is also nothing, so a healthy
-service would show "no data" instead of a 0% error ratio.
+The `or vector(0)` on 5xx terms matters. Where no 5xx series exists, `sum()` returns nothing rather than 0, and
+`nothing + x` is also nothing, so a healthy service would show "no data" instead of a 0% error ratio.
+
+The app registers every route's `status="500"` series at 0 when it starts
+([ServerErrorSeries](../app/src/main/java/com/example/storefront/metrics/ServerErrorSeries.java)). Micrometer would
+otherwise create it at the first 500, already at 1, and `rate()` can't see a series' first sample: in the EKS cutover
+three 500s left the cart's budget at 100%. For the same reason the request metrics don't carry the exception's name,
+which would start a new series for each kind; look for it in the logs.
+
+Still missed: a 5xx other than 500 (the app returns none itself), and errors in a new pod before its first scrape.
 
 ### Checkout availability (99.5%)
 
