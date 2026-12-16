@@ -295,8 +295,9 @@ The two halves check each other, so they can't run in the wrong order:
 - a *new* k3s won't start while EKS has weight. It would restore its own archive, which stopped when EKS took over,
   as a second primary, with a record at weight 100. Starting k3s as EKS's replica isn't scripted.
 
-The ramp warns if `K3S_KEEP_UNTIL` isn't set: tonight's destroy would take EKS's database while it's the primary, and
-k3s's next restore misses everything it wrote. The cutover runs with `make keep HOURS=30`.
+The ramp warns if `K3S_KEEP_UNTIL` isn't set: tonight's destroy would take EKS's database while it's the primary. k3s's
+next restore should have all but the last few minutes of what EKS wrote, because k3s archives it too while it's the
+replica (checked on 2026-12-16). The cutover runs with `make keep HOURS=30`.
 
 ```bash
 make keep HOURS=30
@@ -376,8 +377,9 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BASE_URL=http://storefront-slo.click -e DN
   -v "$(cygpath -w "$PWD/loadtest"):/scripts:ro" grafana/k6:2.3.0 run /scripts/checkout.js
 ```
 
-Then the zone-failure experiment (below). Still to do: the cutover's review and a day on EKS without burn-rate alerts
-before retiring k3s.
+**The real cutover ran on 2026-12-15**, with 30 hours of load: 3 failed requests, at the database switchover, and then
+29.5 hours on EKS alone without an alert or a server error ([review](postmortems/2026-12-15-eks-cutover.md)). k3s can't
+be retired yet: `make eks-up` restores from its archive.
 
 ## The zone-failure experiment
 

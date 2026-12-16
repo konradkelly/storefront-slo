@@ -691,7 +691,7 @@ Details are in [eks.md](eks.md).
       - both apps logged in with the one password;
       - the EKS app wrote after promotion, and k3s read that row after switching back.
 - [ ] **RDS** as a separate write-up or experiment, after the cutover.
-- [ ] **Slice 5, the cutover:** database first, then traffic. After a switchover the old cluster's database
+- [x] **Slice 5, the cutover:** database first, then traffic. After a switchover the old cluster's database
       replays WAL and can't take writes, and the two VPCs aren't connected, so today the old side's app can only
       read (found in slice 3). So both apps must write to whichever database is the primary:
       - **VPC peering** between the k3s VPC (10.40.0.0/16) and EKS's (10.50.0.0/16), with security group rules
@@ -717,6 +717,9 @@ Details are in [eks.md](eks.md).
       spent on either cluster. EKS's mean share was 8.6% at 10% and 46.6% at 50%. Then the rollback: traffic back
       to k3s, and the database after it (writes stopped for 46 s, identical data).
 
+      **Done on 2026-12-15**, under 30 hours of load: no data lost, 3 failed requests in about 443,000, all at the
+      database switchover ([review](postmortems/2026-12-15-eks-cutover.md)).
+
       This replaces the earlier plan, which shifted traffic with weighted DNS while each app wrote only to its own
       database.
 - [x] **The zone-failure experiment** (the Experiment below; [eks.md](eks.md#the-zone-failure-experiment)).
@@ -735,6 +738,9 @@ Details are in [eks.md](eks.md).
 - [ ] Tear down the k3s environment only after a full day on EKS without burn-rate alerts. The day's load comes from
       a k6 instance on EC2 (`make loadgen-up`, `make load DURATION=30h`; docs/eks.md, "The load generator"), so it
       doesn't depend on a laptop staying on.
+      The day passed on 2026-12-16: 29.5 hours on EKS alone, no alerts and no server errors
+      ([cutover review](postmortems/2026-12-15-eks-cutover.md)). Blocked: `eks-up.sh` restores every new EKS database
+      from k3s's archive, so it must learn to restore from EKS's own first.
 
 **Done when:** Traffic is fully on EKS, the k3s Terraform is removed (or kept as a documented alternative), and the
 cutover has a written postmortem-style review, including how much budget it spent.
