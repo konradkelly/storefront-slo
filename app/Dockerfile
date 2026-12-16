@@ -9,10 +9,12 @@ RUN mvn -q package -DskipTests
 # pebble service manager: a Go binary this app never runs, built with a Go version that has open HIGH CVEs
 # (2026-10-12), which fails the release gate. Same JRE either way.
 FROM eclipse-temurin:21.0.12.1_1-jre-noble
-# CVE-2026-109518 (HIGH) fails the release gate: the base image has apt 2.8.3, and the fix is 2.8.4ubuntu0.1. This does
-# nothing once the base image has the fix, and can go then.
+# Fixes for HIGH CVEs that fail the release gate and that this base image doesn't have yet:
+#   - CVE-2026-109518: apt 2.8.3, fixed in 2.8.4ubuntu0.1
+#   - CVE-2026-136270: glibc 2.39-0ubuntu8.9 (libc6, libc-bin, locales), fixed in 2.39-0ubuntu8.13
+# This does nothing once the base image has the fixes, and can go then.
 RUN apt-get update \
-  && apt-get install --yes --no-install-recommends --only-upgrade apt libapt-pkg6.0t64 \
+  && apt-get install --yes --no-install-recommends --only-upgrade apt libapt-pkg6.0t64 libc6 libc-bin locales \
   && rm -rf /var/lib/apt/lists/*
 # Numeric UID so Kubernetes can verify runAsNonRoot without resolving a username.
 RUN useradd --system --uid 10001 --no-create-home storefront
