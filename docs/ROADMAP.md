@@ -259,11 +259,13 @@ dashboards, app, and SLO rules. Problems found on the way:
       jumped backwards. WSL is known to correct its clock in jumps. That makes clock jumps the leading suspect:
       some "stalls" may be measurement artifacts. Next step: compare app-side duration (Micrometer) with k6's for
       the same slow request, and check `chronyc`/`dmesg` for clock steps.
-- [ ] **SLI blind spot found during the failover experiment.** Micrometer only creates a `status="500"` series at the
+- [x] **SLI blind spot found during the failover experiment.** Micrometer only creates a `status="500"` series at the
       first 500, and `increase()`/`rate()` ignore a series' first sample. So the first errors of an incident
       can be missing from every availability SLI. In the first failover run, all 4 errors were invisible to the
       SLO queries. Options to investigate: Prometheus' created-timestamp zero injection with OpenMetrics `_created`,
       or pre-registering the error series at startup.
+      Done 2026-12-16, after three 500s in the EKS cutover left the cart's budget at 100%: the app registers every
+      route's 500 series at 0 (docs/slo.md), with only the SLO buckets, to stay under Grafana Cloud's series limit.
 
 ### 2.2 Availability during change
 

@@ -130,3 +130,34 @@ tests:
         exp_samples:
           - labels: 'slo:catalog_availability:error_ratio_rate5m{slo="catalog-availability"}'
             value: 0
+
+  # An incident's first errors, as in the EKS cutover: three 500s between two scrapes, then none. The app registers the
+  # 500 series at 0 when it starts (ServerErrorSeries.java), so rate() sees the rise: 3 in 1500,
+  # twice the cart's 0.1% budget.
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{application="storefront-api", uri="/cart/items", method="POST", status="201"}'
+        values: '0+25x60'
+      - series: 'http_server_requests_seconds_count{application="storefront-api", uri="/cart/items", method="POST", status="500"}'
+        values: '0x29 3x30'
+    promql_expr_test:
+      - expr: round(slo:cart_availability:error_ratio_rate1h, 0.0001)
+        eval_time: 1h
+        exp_samples:
+          - labels: '{slo="cart-availability"}'
+            value: 0.002
+
+  # Why it must: the same three errors in a series that first appears at 3 don't count at all. If this ever fails,
+  # Prometheus has learned to see a series' first sample, and the app no longer needs to register them.
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{application="storefront-api", uri="/cart/items", method="POST", status="201"}'
+        values: '0+25x60'
+      - series: 'http_server_requests_seconds_count{application="storefront-api", uri="/cart/items", method="POST", status="500"}'
+        values: '_x30 3x30'
+    promql_expr_test:
+      - expr: slo:cart_availability:error_ratio_rate1h
+        eval_time: 1h
+        exp_samples:
+          - labels: 'slo:cart_availability:error_ratio_rate1h{slo="cart-availability"}'
+            value: 0
