@@ -72,7 +72,7 @@ as k3s, and `make keep HOURS=…` keeps both.
 | Network Load Balancer | $0.0225/hr, plus about $0.006 per unit of use (a lab barely uses one) |
 | The database's internal NLB (slice 5) | $0.0225/hr |
 | The NLB's 3 Elastic IPs | $0.015/hr |
-| Postgres's 2 × 1 GiB gp3 volumes | under $0.001/hr |
+| Postgres's 2 × 5 GiB gp3 volumes | about $0.001/hr |
 | **Total** | **about $0.35/hr, $8.50/day** |
 | The load generator, only while it's up (`make loadgen-up`) | $0.026/hr: a t3.small and its public IPv4 |
 | Karpenter's nodes, only while it has launched some | $0.0416/hr each, at most 3 (the NodePool's limit). The zone placeholders may keep up to three running (below) |
@@ -126,7 +126,8 @@ through the server's Elastic IP, losing a node or a zone now only removes its ta
 
 **Storage.** The default StorageClass is gp3 on EBS (`k8s/cluster/eks/storageclass.yaml`), with
 `WaitForFirstConsumer` so each volume is made in its pod's zone. An EBS volume outlives its node, unlike k3s's
-local-path directories, but can only attach to a node in its own zone.
+local-path directories, but can only attach to a node in its own zone. Postgres gets 5 GiB, not the base's 1 GiB: its
+WAL alone can reach about 1 GB in a burst of writes, and EBS enforces the size, which local-path doesn't.
 
 **Backups.** The EKS overlay is the k3s overlay plus patches (`kubectl kustomize` both and diff them):
 - the Barman Cloud sidecar gets credentials from Pod Identity, not the static key;
