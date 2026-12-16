@@ -104,3 +104,10 @@ patches:
               parameters:
                 barmanObjectName: storefront-backups
                 serverName: storefront-db
+      # Postgres may let its WAL grow to about 1 GB in a burst of writes (max_wal_size), and keeps it longer while the
+      # replica or the archive is behind. The base's 1Gi volume would fill, and Postgres stops when it can't write. It
+      # sat at 62% through the 30-hour soak, nearly all of it WAL. Only here: kind and k3s use local-path, a directory
+      # on the node's disk with no size limit, whose claims can't be resized.
+      - op: replace
+        path: /spec/storage/size
+        value: 5Gi
