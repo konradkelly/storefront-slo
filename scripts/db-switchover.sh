@@ -38,6 +38,8 @@ case "$to" in
 esac
 git_primary=k3s # what both overlays say
 source scripts/lib/cutover.sh # kc, pod, sql, in_recovery, is_primary, k3s_alias, dns_weight
+source scripts/lib/archive.sh  # record_primary
+bucket="storefront-k3s-backups-$(aws sts get-caller-identity --query Account --output text | tr -d '\r')"
 
 now() { date +%s; }
 say() { echo "== $(date +%T) $*"; }
@@ -208,6 +210,10 @@ wait_for 900 "$to promoted" is_primary "$to"
 echo "   writes stopped for $(($(now) - stopped))s"
 promoted_start=$(started_at "$to")
 sql "$to" 'select txid_current()' >/dev/null && echo "   $to accepts writes"
+# Outlives both clusters, so the next make eks-up restores the right database as the primary, and a new k3s doesn't
+# start a second one (scripts/lib/archive.sh).
+record_primary "$bucket" "$to"
+echo "   recorded in s3://$bucket/primary"
 # The token is only read at promotion. Keep `primary` (or nothing, when it's what git says).
 override "$to" "$to"
 

@@ -15,6 +15,7 @@ kubectl kustomize k8s/overlays/ci > "$render_dir/ci.yaml"
 kubectl kustomize k8s/overlays/k3s > "$render_dir/k3s.yaml"
 kubectl kustomize k8s/overlays/k3s-restore > "$render_dir/k3s-restore.yaml"
 kubectl kustomize k8s/overlays/eks > "$render_dir/eks.yaml"
+kubectl kustomize k8s/overlays/eks-primary > "$render_dir/eks-primary.yaml"
 # What Argo CD renders: the app-of-apps for each cluster (k3s and EKS with every optional value set), and the
 # plain-manifest apps, which read shared files from outside their directory (k8s/argocd/argocd-cm.yaml).
 helm template platform k8s/platform -f k8s/platform/values-kind.yaml > "$render_dir/platform-kind.yaml"
@@ -33,7 +34,8 @@ kubeconform -strict -summary -kubernetes-version 1.34.0 \
   -schema-location default \
   -schema-location "https://raw.githubusercontent.com/datreeio/CRDs-catalog/$crd_catalog/{{ .Group }}/{{ .ResourceKind }}_{{ .ResourceAPIVersion }}.json" \
   "$render_dir/base.yaml" "$render_dir/kind.yaml" "$render_dir/kind-gitops.yaml" "$render_dir/ci.yaml" \
-  "$render_dir/k3s.yaml" "$render_dir/k3s-restore.yaml" "$render_dir/eks.yaml" "$render_dir"/platform-*.yaml \
+  "$render_dir/k3s.yaml" "$render_dir/k3s-restore.yaml" "$render_dir/eks.yaml" "$render_dir/eks-primary.yaml" \
+  "$render_dir"/platform-*.yaml \
   "$render_dir"/cluster-*.yaml \
   k8s/monitoring/soak-drill.yaml k8s/loadtest/k6-job.yaml
 

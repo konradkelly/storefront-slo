@@ -18,6 +18,7 @@ cd "$(dirname "$0")/.."
 CTX=k3s-storefront
 export KUBECONFIG="$HOME/.kube/storefront-k3s.yaml" # its own file: never merged into your main kubeconfig
 source scripts/lib/bootstrap.sh # k(), step(), the Slack Secret
+source scripts/lib/archive.sh   # has_base_backup, move_archive, recorded_primary
 tf() { terraform -chdir=terraform/aws/k3s "$@"; }
 
 step "Terraform: VPC, security group, IAM, 1 server + 2 agents"
@@ -26,10 +27,17 @@ bucket="storefront-k3s-backups-$account"
 aws s3api head-bucket --bucket "$bucket" 2>/dev/null || {
   echo "No bucket $bucket: apply terraform/aws/bootstrap first (docs/k3s.md)"; exit 1; }
 tf init -input=false -reconfigure -backend-config="bucket=storefront-pulse-tfstate-$account" >/dev/null
-# After the cutover (slice 5) EKS's database is the primary and EKS has traffic. A new k3s would restore its own
-# archive, which stopped when EKS took over, as a second primary, and its DNS record starts at weight 100: half the
-# traffic would write to a stale copy. A rerun on a running k3s is fine.
+# After the cutover (slice 5) EKS's database is the primary. A new k3s would restore its own archive as a second
+# primary, and its DNS record starts at weight 100: traffic would write to a copy that stops where EKS took over, or
+# where k3s last replayed it. The bucket records which one is the primary, so this holds with EKS down too (the
+# nightly destroy); EKS's DNS weight covers a cutover that hasn't recorded it yet. A rerun on a running k3s is fine.
 if ! tf state list 2>/dev/null | grep -qx aws_instance.server; then
+  primary=$(recorded_primary "$bucket") # its own line: under set -e, an unreadable record stops here
+  if [ "$primary" = eks ]; then
+    echo "EKS's database is the primary (s3://$bucket/primary), so a new k3s would be a second one. Starting k3s as" >&2
+    echo "EKS's replica isn't scripted (docs/eks.md, \"EKS on its own\")." >&2
+    exit 1
+  fi
   source scripts/lib/cutover.sh # dns_weight
   eks_weight=$(dns_weight eks)
   case "$eks_weight" in
@@ -89,60 +97,19 @@ step "Database: new, restored from S3, or the one already running"
 # The bucket outlives the instances (make down, the nightly destroy, a changed boot script), and their volumes don't. So
 # a new database usually finds the previous one's archive. It restores from it (k8s/overlays/k3s-restore), and since a
 # database only archives into an empty folder, the archive moves from storefront-db/ to storefront-db-previous/ first.
-# The move copies everything before deleting anything, and deletes the backup.info files first, so a rerun after an
-# interruption never mistakes a half-moved archive for a complete one.
-#
-# A backup restores only if every WAL segment from its start to its end reached the archive. On 2026-11-12 the newest
-# one's last segment hadn't: it was still open on the primary when the nightly destroy came (k8s/overlays/k3s/
-# backups.yaml, target). CloudNativePG restores the newest backup, so every restore failed with "WAL ends before end
-# of online backup". So the backup.info of a backup missing WAL moves to unrestorable/, which hides the backup from
-# the restore, and the newest complete one is used instead; the WAL replayed after it is the same. With none
-# complete, stop: falling back to an older archive would delete this one (below).
+# Backups missing WAL are set aside first (scripts/lib/archive.sh).
 archive="s3://$bucket/storefront-db"
-wal_segments() { # $1 to $2, two segment names on one timeline. 16 MiB segments: 256 to each 4 GiB "log" number.
-  local tli=${1:0:8} n
-  for ((n = 16#${1:8:8} * 256 + 16#${1:16:8}; n <= 16#${2:8:8} * 256 + 16#${2:16:8}; n++)); do
-    printf '%s%08X%08X\n' "$tli" $((n / 256)) $((n % 256))
-  done
-}
-has_base_backup() { # a completed base backup in this archive folder, with all its WAL archived
-  local f id info seg wals found=1 hidden=0
-  wals=$(aws s3 ls "$archive/$1/wals/" --recursive | awk '{print $4}' | sed 's#.*/##' || true)
-  for f in $(aws s3 ls "$archive/$1/base/" --recursive | awk '/backup\.info$/ {print $4}'); do
-    info=$(aws s3 cp "s3://$bucket/$f" -)
-    grep -q '^status=DONE' <<<"$info" || continue
-    id=$(basename "$(dirname "$f")")
-    for seg in $(wal_segments "$(sed -n 's/^begin_wal=//p' <<<"$info")" "$(sed -n 's/^end_wal=//p' <<<"$info")"); do
-      # A segment, compressed or not. Not a .partial, nor a backup's history file (<segment>.<offset>.backup).
-      grep -qxE "$seg(\.(gz|bz2|xz|lz4|zst|snappy))?" <<<"$wals" && continue
-      echo "Backup $id needs WAL $seg, which never reached $archive/$1: moving its backup.info to unrestorable/"
-      aws s3 mv "s3://$bucket/$f" "$archive/$1/unrestorable/$id.backup.info" --only-show-errors
-      hidden=1
-      continue 2
-    done
-    found=0
-  done
-  if [ "$found" = 1 ] && [ "$hidden" = 1 ]; then
-    echo "No backup in $archive/$1 has all its WAL. Stopping rather than restore an older archive and delete this" >&2
-    echo "one. Choose by hand: docs/k3s.md, \"Keeping the data\"." >&2
-    exit 1
-  fi
-  return "$found"
-}
 storefront_path=k8s/overlays/k3s
 if k -n storefront get cluster storefront-db >/dev/null 2>&1; then
   # Its bootstrap only mattered when it was created: keep the overlay it was created with.
   storefront_path=$(k -n argocd get application storefront -o jsonpath='{.spec.source.path}' 2>/dev/null || true)
   storefront_path=${storefront_path:-k8s/overlays/k3s}
   echo "The database exists: keeping $storefront_path"
-elif has_base_backup storefront-db; then
+elif has_base_backup "$archive/storefront-db"; then
   echo "The previous database's archive is in $archive/storefront-db: moving it to storefront-db-previous to restore from"
-  aws s3 rm "$archive/storefront-db-previous/" --recursive --only-show-errors # an older one, superseded
-  aws s3 cp "$archive/storefront-db/" "$archive/storefront-db-previous/" --recursive --only-show-errors
-  aws s3 rm "$archive/storefront-db/" --recursive --exclude '*' --include '*backup.info' --only-show-errors
-  aws s3 rm "$archive/storefront-db/" --recursive --only-show-errors
+  move_archive "$archive/storefront-db" "$archive/storefront-db-previous" # replacing an older one, superseded
   storefront_path=k8s/overlays/k3s-restore
-elif has_base_backup storefront-db-previous; then
+elif has_base_backup "$archive/storefront-db-previous"; then
   echo "Restoring from $archive/storefront-db-previous (moved there by an earlier run)"
   storefront_path=k8s/overlays/k3s-restore
 else
