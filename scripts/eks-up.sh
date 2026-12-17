@@ -12,13 +12,14 @@
 #
 # Needs: terraform >= 1.10, aws CLI (logged in; it also signs every kubectl call), kubectl. Before the first run:
 # bash scripts/secrets-push.sh (the Secrets' values), and one make up (the database here is restored from k3s's
-# archive).
+# archive, until a switchover has made EKS's the primary).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 CTX=eks-storefront
 export KUBECONFIG="$HOME/.kube/storefront-eks.yaml" # its own file: never merged into your main kubeconfig
 source scripts/lib/bootstrap.sh # k(), step()
+source scripts/lib/archive.sh   # has_base_backup, move_archive, recorded_primary
 tf() { terraform -chdir=terraform/aws/eks "$@"; }
 
 step "Terraform: VPC (private subnets, NAT gateway), EKS control plane, 3 nodes, add-ons, IAM roles (15-20 minutes)"
@@ -54,13 +55,38 @@ done
 gc_url=$(MSYS_NO_PATHCONV=1 aws ssm get-parameter --name /storefront/grafana-cloud/url --query Parameter.Value --output text | tr -d '\r')
 echo "All six parameters exist. Sending curated metrics to $gc_url"
 
-step "Database: a replica of the k3s database (slice 3)"
-# The EKS database is restored from the k3s archive (storefront-db/ in the bucket) and keeps replaying it, until
-# scripts/db-switchover.sh makes it the primary (k8s/overlays/eks, docs/eks.md). It needs the archive, not k3s itself.
+step "Database: the primary or k3s's replica, restored from S3, or the one already running"
+# Which, the bucket says (s3://<bucket>/primary, written by scripts/db-switchover.sh; scripts/lib/archive.sh):
+#   - k3s's is the primary (and with nothing recorded): EKS's database is restored from k3s's archive (storefront-db/)
+#     and keeps replaying it, until db-switchover.sh makes it the primary (k8s/overlays/eks, docs/eks.md). It needs
+#     the archive, not k3s itself.
+#   - EKS's is: it's restored from its own archive (eks/) as the primary (k8s/overlays/eks-primary). k3s isn't needed
+#     at all: "EKS on its own" in docs/eks.md.
+# Either way a previous EKS database's archive moves to eks/storefront-db-previous/ first, because a database archives
+# only into an empty folder.
 bucket="storefront-k3s-backups-$account"
 archive="s3://$bucket/eks"
+primary=$(recorded_primary "$bucket")
+storefront_path=k8s/overlays/eks
 if k -n storefront get cluster storefront-db >/dev/null 2>&1; then
-  echo "The database exists: keeping it and its archive"
+  # Its bootstrap only mattered when it was created: keep the overlay it was created with. Going back to the default
+  # would also make an EKS primary k3s's replica again.
+  storefront_path=$(k -n argocd get application storefront -o jsonpath='{.spec.source.path}' 2>/dev/null || true)
+  storefront_path=${storefront_path:-k8s/overlays/eks}
+  echo "The database exists: keeping it, its archive and $storefront_path"
+elif [ "$primary" = eks ]; then
+  echo "EKS's database is the primary (s3://$bucket/primary): restoring it from its own archive"
+  if has_base_backup "$archive/storefront-db"; then
+    echo "Moving the previous EKS database's archive to $archive/storefront-db-previous/ to restore from"
+    move_archive "$archive/storefront-db" "$archive/storefront-db-previous"
+  elif has_base_backup "$archive/storefront-db-previous"; then
+    echo "Restoring from $archive/storefront-db-previous (moved there by an earlier run)"
+  else
+    echo "No complete base backup in $archive to restore from, though EKS's database is the recorded primary." >&2
+    echo "Look before choosing: docs/eks.md, \"EKS on its own\"." >&2
+    exit 1
+  fi
+  storefront_path=k8s/overlays/eks-primary
 else
   # The restore starts from k3s's newest base backup. k3s takes one as soon as its database exists (immediate: true).
   done_backups=0
@@ -73,13 +99,10 @@ else
     exit 1
   fi
   echo "k3s's archive has $done_backups completed base backup(s)"
-  # A database archives only into an empty folder ("Expected empty archive"), so a previous EKS run's archive moves to
-  # eks/storefront-db-previous/ first, replacing the one before. The k3s archive is never touched here.
+  # The k3s archive is never touched here.
   if [ -n "$(aws s3 ls "$archive/storefront-db/" 2>/dev/null)" ]; then
     echo "Moving the previous EKS database's archive to $archive/storefront-db-previous/"
-    aws s3 rm "$archive/storefront-db-previous/" --recursive --only-show-errors
-    aws s3 cp "$archive/storefront-db/" "$archive/storefront-db-previous/" --recursive --only-show-errors
-    aws s3 rm "$archive/storefront-db/" --recursive --only-show-errors
+    move_archive "$archive/storefront-db" "$archive/storefront-db-previous"
   fi
 fi
 
@@ -92,11 +115,32 @@ lg_ip=$(loadgen_ip)
 echo "The NLB admits $my_ip/32${lg_ip:+ and the load generator, $lg_ip/32}"
 DOMAIN="$nlb_ip.sslip.io" GRAFANA_CLOUD_URL="$gc_url" VPC_ID="$(tf output -raw vpc_id)" \
   NLB_EIP_ALLOCATIONS="$(tf output -raw nlb_eip_allocation_ids)" ADMIN_CIDRS="$my_ip/32${lg_ip:+ $lg_ip/32}" \
-  bash scripts/argocd-up.sh eks
+  STOREFRONT_PATH="$storefront_path" bash scripts/argocd-up.sh eks
+
+# EKS's DNS record is made with weight 0 (terraform/aws/eks/dns.tf), so a replica gets no traffic. A primary with no
+# k3s beside it should have the name: argocd-up.sh has waited for every app to be Healthy, the database included. With
+# k3s up, moving traffic is the ramp's job (scripts/traffic-ramp.sh).
+domain=$(tf output -raw domain)
+if [ "$storefront_path" = k8s/overlays/eks-primary ] && [ -n "$domain" ]; then
+  step "DNS: the storefront's name"
+  source scripts/lib/cutover.sh # is_primary, dns_weight, dns_set_weights
+  k3s_weight=$(dns_weight k3s)
+  if [ "$k3s_weight" != none ]; then
+    echo "k3s is up too (DNS weight $k3s_weight): leaving the weights alone. Move traffic with scripts/traffic-ramp.sh."
+  elif [ "$(dns_weight eks)" = 100 ]; then
+    echo "$domain already sends everything to EKS"
+  elif is_primary eks; then
+    dns_set_weights 0 100
+    echo "$domain now sends everything to EKS (weight 100; k3s has no record)"
+  else
+    echo "EKS's database isn't taking writes yet, so $domain still sends nothing here. When it is:" >&2
+    echo "  (source scripts/lib/cutover.sh; dns_set_weights 0 100)" >&2
+  fi
+fi
 
 step "done"
 echo "Storefront:    http://$nlb_ip/products   (the NLB can take 2-3 minutes after Argo CD to register Envoy)"
-echo "By name:       http://$(tf output -raw domain)/products   (EKS's DNS weight starts at 0: scripts/traffic-ramp.sh)"
+echo "By name:       http://$domain/products   (weight 0 unless EKS's database is the primary on its own: above)"
 echo "Grafana:       http://grafana.$nlb_ip.sslip.io   (admin/admin; reachable from $my_ip only)"
 echo "Prometheus:    http://prometheus.$nlb_ip.sslip.io"
 echo "Alertmanager:  http://alertmanager.$nlb_ip.sslip.io"

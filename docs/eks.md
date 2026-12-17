@@ -293,8 +293,9 @@ both clusters' 28-day error budgets: the cutover's cost, for its review. `PERCEN
 The two halves check each other, so they can't run in the wrong order:
 - the ramp won't give EKS any weight until EKS's database is the primary and the k3s app writes to it;
 - `db-switchover.sh k3s` won't start while EKS has any weight;
-- a *new* k3s won't start while EKS has weight. It would restore its own archive, which stopped when EKS took over,
-  as a second primary, with a record at weight 100. Starting k3s as EKS's replica isn't scripted.
+- a *new* k3s won't start while EKS's database is the primary: the bucket says so, or EKS has weight. It would
+  restore its own archive as a second primary, with a record at weight 100. Starting k3s as EKS's replica isn't
+  scripted.
 
 The ramp warns if `K3S_KEEP_UNTIL` isn't set: tonight's destroy would take EKS's database while it's the primary. k3s's
 next restore should have all but the last few minutes of what EKS wrote, because k3s archives it too while it's the
@@ -333,6 +334,42 @@ stopped for 46 s, against 34-44 s for part 1's switchovers. The data matched on 
 hash of every row), and EKS replayed k3s's new timeline (24) within 6 s. Both storefront Applications were left with
 no overrides. k6's hour had ended by then, so this switchover ran without load: what clients see during those 46 s
 under traffic is still unmeasured.
+
+### EKS on its own
+
+After the cutover, EKS doesn't need k3s. Every database's archive outlives its cluster in the backup bucket, and the
+bucket also records which cluster's database is the primary: `s3://storefront-k3s-backups-<account>/primary`, one word,
+`k3s` or `eks`. `db-switchover.sh` writes it at each promotion, because its other record of that, the overrides on the
+Argo CD Applications, goes with the clusters. With no record, it's k3s, as git has it.
+
+When `make eks-up` makes a new database, the record decides what it restores:
+
+| `primary` says | EKS's new database | Overlay |
+|---|---|---|
+| `k3s`, or nothing | k3s's replica, from k3s's archive (`storefront-db/`), as before | [k8s/overlays/eks](../k8s/overlays/eks) |
+| `eks` | the primary, from EKS's own archive (`eks/`). k3s isn't needed | [k8s/overlays/eks-primary](../k8s/overlays/eks-primary) |
+
+- **As k3s's restore does** ([k3s.md](k3s.md#keeping-the-data)): it sets aside backups missing WAL, moves the archive
+  from `eks/storefront-db/` to `eks/storefront-db-previous/`, and restores the newest complete backup and all the WAL
+  after it. The two scripts share that code ([scripts/lib/archive.sh](../scripts/lib/archive.sh)). With no complete
+  backup in either folder, it stops.
+- **The name follows.** EKS's DNS record is made at weight 0. When EKS's database is the primary and k3s has no record,
+  `eks-up` sets EKS's weight to 100 once everything is Healthy. With k3s up too, it leaves the weights to the ramp.
+- **A rerun keeps the database's overlay**, as `k3s-up` does: switching an existing primary back to the default overlay
+  would make it k3s's replica again.
+- **k3s stays out.** A new k3s would restore its own archive as a second primary, so `make up` refuses while the
+  record says `eks`. While k3s ran as EKS's replica it archived what EKS wrote too, so its archive is current up to its
+  own teardown, and no further.
+- **Going back to k3s first** means choosing which archive is current. If k3s's is (both clusters went down together),
+  record it by hand and run `make up`:
+
+  ```bash
+  echo k3s | aws s3 cp - s3://storefront-k3s-backups-$(aws sts get-caller-identity --query Account --output text)/primary
+  ```
+
+  If EKS ran on its own after k3s went, k3s's archive is behind, and that would lose what EKS wrote since.
+
+Not yet run on AWS: the first `make eks-up` with `eks` recorded is the test.
 
 ### The load generator
 

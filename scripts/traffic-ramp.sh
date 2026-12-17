@@ -116,7 +116,8 @@ if [ "${steps[-1]}" -gt 0 ]; then
     [ -z "$p" ] || { echo "$c is paging ($p): not moving traffic while the budget burns" >&2; exit 1; }
   done
   echo "   no pages on either cluster"
-  # The nightly destroy would take EKS's database, the primary now, and k3s's restore misses what it wrote.
+  # The nightly destroy would take both clusters mid-cutover. Nothing's lost (the next make eks-up restores EKS's
+  # database as the primary, from its own archive), but the cutover would have to start again.
   if command -v gh >/dev/null && ! keep=$(gh variable get K3S_KEEP_UNTIL 2>/dev/null); then
     echo "   WARNING: K3S_KEEP_UNTIL isn't set, so tonight's 07:00 UTC destroy takes both clusters: make keep HOURS=30"
   elif [ -n "${keep:-}" ]; then

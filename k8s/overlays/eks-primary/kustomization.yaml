@@ -1,0 +1,46 @@
+# EKS on its own, after the cutover: the EKS database restored from its own archive as the primary, not from k3s's as
+# its replica. scripts/eks-up.sh picks this overlay when it makes a new database while s3://<bucket>/primary says
+# "eks" (scripts/db-switchover.sh writes it). It first moves EKS's archive from eks/storefront-db/ to
+# eks/storefront-db-previous/, because a new database only archives into an empty folder. docs/eks.md, "EKS on its
+# own".
+#
+# Recovery replays every archived WAL segment after the newest complete base backup, so the database comes back as of
+# its last archived transaction. Bootstrap only runs when the Cluster is created; after that this overlay is EKS's, and
+# eks-up.sh keeps it for as long as this database exists.
+#
+# The topology stays, with EKS as its primary, so a k3s replica could still join it later. That isn't scripted: a new
+# k3s restores its own archive as a primary, so scripts/k3s-up.sh refuses to start while EKS is the recorded primary.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../eks
+
+patches:
+  - target:
+      kind: Cluster
+      name: storefront-db
+    patch: |-
+      - op: replace
+        path: /spec/bootstrap
+        value:
+          recovery:
+            source: previous
+            database: storefront
+            owner: storefront
+            # The app user's password from Parameter Store, through External Secrets (../eks/db-app-secret.yaml).
+            secret:
+              name: storefront-db-app
+      - op: replace
+        path: /spec/replica/primary
+        value: eks
+      # Appended to the EKS overlay's two (the k3s and EKS archives). The Pod Identity role may read and write eks/.
+      - op: add
+        path: /spec/externalClusters/-
+        value:
+          name: previous
+          plugin:
+            name: barman-cloud.cloudnative-pg.io
+            parameters:
+              barmanObjectName: storefront-backups # ../eks: EKS's own archive, eks/ in the bucket
+              serverName: storefront-db-previous
