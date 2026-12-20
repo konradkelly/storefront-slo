@@ -9,12 +9,12 @@ RUN mvn -q package -DskipTests
 # pebble service manager: a Go binary this app never runs, built with a Go version that has open HIGH CVEs
 # (2026-10-12), which fails the release gate. Same JRE either way.
 FROM eclipse-temurin:21.0.12.1_1-jre-noble
-# Fixes for HIGH CVEs that fail the release gate and that this base image doesn't have yet:
-#   - CVE-2026-109518: apt 2.8.3, fixed in 2.8.4ubuntu0.1
-#   - CVE-2026-136270: glibc 2.39-0ubuntu8.9 (libc6, libc-bin, locales), fixed in 2.39-0ubuntu8.13
-# This does nothing once the base image has the fixes, and can go then.
+# All of Ubuntu's updates, because the base image lags behind them and a fixed HIGH CVE fails the release gate. Naming
+# only the packages that failed the scan broke the release again each time the next one turned up (apt, glibc, then
+# login and passwd: CVE-2026-150246). The price: two builds of one commit can hold different package versions. The
+# scan still decides what ships, and each release's SBOM lists what it got.
 RUN apt-get update \
-  && apt-get install --yes --no-install-recommends --only-upgrade apt libapt-pkg6.0t64 libc6 libc-bin locales \
+  && apt-get upgrade --yes --no-install-recommends \
   && rm -rf /var/lib/apt/lists/*
 # Numeric UID so Kubernetes can verify runAsNonRoot without resolving a username.
 RUN useradd --system --uid 10001 --no-create-home storefront
