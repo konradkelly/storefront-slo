@@ -34,7 +34,9 @@ Lets `python scripts/grafana_cloud_alerts.py apply` install the load generator's
 The token above can't do this: it only writes metrics.
 
 1. Open your stack's Grafana, `https://<your stack>.grafana.net`.
-2. **Administration → Users and access → Service accounts → Add service account**: any name, role **Editor**.
+2. **Administration → Users and access → Service accounts → Add service account**: any name, role **Admin**. An
+   Editor can save the contact point but not the rule: Grafana's provisioning API wants `alert.provisioning:write`,
+   which only Admins have. Delete the service account once `apply` has run.
 3. **Add service account token**, with an expiry of a day or so: it's only needed while you run the script, and the
    alert keeps working after it expires.
 4. Write the file:
