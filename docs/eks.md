@@ -14,7 +14,8 @@ run myself"). It's being built in slices, each working before the next
    (below).*
 5. **The cutover**: VPC peering so the k3s app writes to whichever database is the primary, the database
    switched first, then traffic through weighted DNS (10% → 50% → 100%) on `storefront-slo.click`. *The peering
-   and the database path: checked on 2026-11-28. The traffic ramp: checked on 2026-11-30.*
+   and the database path: checked on 2026-11-28. The traffic ramp: checked on 2026-11-30. The real cutover: 2026-12-15.
+   EKS without k3s: checked on 2026-12-20.*
 6. **Zone failure**: Karpenter for capacity beyond the node group's three nodes, and an experiment that cuts one zone
    off under load ([below](#the-zone-failure-experiment)). *Run three times on AWS, 2026-12-06 to 2026-12-12
    ([postmortem](postmortems/2026-12-06-eks-zone-failure.md)).*
@@ -39,7 +40,7 @@ forgotten cluster keeps running:
 ```bash
 terraform -chdir=terraform/aws/bootstrap apply
 bash scripts/secrets-push.sh   # once, and after changing a local secret file: the values into Parameter Store
-make up          # k3s first, once: the EKS database is restored from k3s's archive
+make up          # k3s first, once: the EKS database is restored from k3s's archive (until the cutover: "EKS on its own")
 make eks-up      # the cluster (15-20 minutes), then Argo CD installs the platform (10-30 more)
 make peering-up  # peer the two VPCs, so the k3s app can write to the EKS database (the cutover)
 bash scripts/db-switchover.sh eks   # make the EKS database the primary; `... k3s` switches back
@@ -127,7 +128,10 @@ through the server's Elastic IP, losing a node or a zone now only removes its ta
 **Storage.** The default StorageClass is gp3 on EBS (`k8s/cluster/eks/storageclass.yaml`), with
 `WaitForFirstConsumer` so each volume is made in its pod's zone. An EBS volume outlives its node, unlike k3s's
 local-path directories, but can only attach to a node in its own zone. Postgres gets 5 GiB, not the base's 1 GiB: its
-WAL alone can reach about 1 GB in a burst of writes, and EBS enforces the size, which local-path doesn't.
+WAL alone can reach about 1 GB in a burst of writes, and EBS enforces the size, which local-path doesn't. 45 minutes of
+heavy checkouts (about 315 a minute, 2026-12-20) took the primary's volume from 193 to 383 MB, 8% of it. It was still
+growing when the load stopped: the WAL was at 321 MB, and Postgres keeps at least 512 MB (`wal_keep_size`) before it
+removes any.
 
 **Backups.** The EKS overlay is the k3s overlay plus patches (`kubectl kustomize` both and diff them):
 - the Barman Cloud sidecar gets credentials from Pod Identity, not the static key;
@@ -369,7 +373,20 @@ When `make eks-up` makes a new database, the record decides what it restores:
 
   If EKS ran on its own after k3s went, k3s's archive is behind, and that would lose what EKS wrote since.
 
-Not yet run on AWS: the first `make eks-up` with `eks` recorded is the test.
+**Checked on 2026-12-20**, with `eks` recorded and no k3s cluster up. The record was written by hand, because the
+cutover came before `db-switchover.sh` wrote one:
+- EKS's database came up as the primary, from its own archive, with the 19,353 orders the soak had left;
+- the new database archived into a fresh `eks/storefront-db/`, base backup included;
+- `storefront-slo.click` sent everything to EKS;
+- 45 minutes of `checkout-stress` with 20 VUs added 14,282 orders, and the database then held exactly both, 33,635.
+  14 of the new ones were simulated payment failures. There were no 5xx, and checkout p99 was 0.25 s;
+- each API pod restarted 3 or 4 times at first, because it started before the database accepted connections.
+
+A checkout latency ticket fired, most likely at the start: three checkouts took over 0.5 s in the first two minutes, and
+a new cluster's Prometheus has no history to weigh them against. Over the whole run it was 10 of 14,282 (0.07%, budget
+1%).
+
+k3s's archive is behind since then: it ends at the soak, without these orders.
 
 ### The load generator
 
@@ -424,8 +441,8 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BASE_URL=http://storefront-slo.click -e DN
 ```
 
 **The real cutover ran on 2026-12-15**, with 30 hours of load: 3 failed requests, at the database switchover, and then
-29.5 hours on EKS alone without an alert or a server error ([review](postmortems/2026-12-15-eks-cutover.md)). k3s can't
-be retired yet: `make eks-up` restores from its archive.
+29.5 hours on EKS alone without an alert or a server error ([review](postmortems/2026-12-15-eks-cutover.md)). Since
+2026-12-20, EKS has also come back without k3s ([above](#eks-on-its-own)).
 
 ## The zone-failure experiment
 

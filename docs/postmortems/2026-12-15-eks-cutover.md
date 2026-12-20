@@ -24,8 +24,8 @@ to their cart during the database switchover. That was the whole cost: 3 failed 
 The SLOs missed those three. The cart's budget read 100% afterwards, because `rate()` can't see errors that arrive
 with a new series. They were found by reading the raw counters almost two days later.
 
-EKS is ready to be the storefront's home, but k3s can't be removed yet: every new EKS database is still restored from
-k3s's archive.
+EKS is ready to be the storefront's home. When this was written, k3s couldn't be removed yet, because every new EKS
+database was restored from k3s's archive. That was fixed and checked on 2026-12-20 ([below](#can-k3s-go)).
 
 ## Impact
 
@@ -139,6 +139,10 @@ isn't wrong, but the sample is tiny. With more traffic behind it, the same 3 err
 
 ## Can k3s go?
 
+**Update, 2026-12-20: yes.** `eks-up.sh` now restores from EKS's own archive once EKS is the primary (PR #8). With no k3s
+cluster up, EKS came back with all 19,353 orders and served 45 minutes of heavy checkouts without a server error
+([eks.md](../eks.md#eks-on-its-own)). What follows is the position on 2026-12-16.
+
 The ROADMAP's condition, a full day on EKS without burn-rate alerts, is met. **But k3s can't be removed yet:**
 
 - **EKS depends on k3s's archive.** `make eks-up` always restores the newest backup under `storefront-db/`, which is
@@ -159,10 +163,11 @@ alone costs about $8.50, plus $1 for each node Karpenter adds (one, during this 
 | Count a route's first errors: register each route's 500 series at startup | detect | | PR #6 |
 | Alert on the load generator's failures, which no cluster can see | detect | | PR #4 |
 | 5 GiB for each of EKS's Postgres volumes | prevent | | PR #6 |
-| Heavy checkouts for 30-60 minutes, with a switchover during it: the disk stays well below full, and any 500s show in the budget | detect | | open |
+| Heavy checkouts for 30-60 minutes: the disk stays well below full | detect | | done 2026-12-20: 8% after 45 minutes ([eks.md](../eks.md#eks-on-its-own)) |
+| A switchover under load, on an image with the PR #6 fix: any 500s show in the budget | detect | | open; that fix isn't in a released image yet |
 | Run the load for at least 30 minutes before a switchover, or expect a page | process | | open |
 | Make each ramp step wait until EKS has served a minimum number of checkouts, not only a number of minutes | process | | open |
-| Let `eks-up.sh` restore from EKS's own archive | process | | open; blocks retiring k3s |
+| Let `eks-up.sh` restore from EKS's own archive | process | | PR #8, checked on AWS 2026-12-20 |
 | Decide whether the app should retry a write refused as read-only | mitigate | | open |
 
 ## Where the numbers come from

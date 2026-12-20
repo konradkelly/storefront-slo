@@ -741,8 +741,10 @@ Details are in [eks.md](eks.md).
       a k6 instance on EC2 (`make loadgen-up`, `make load DURATION=30h`; docs/eks.md, "The load generator"), so it
       doesn't depend on a laptop staying on.
       The day passed on 2026-12-16: 29.5 hours on EKS alone, no alerts and no server errors
-      ([cutover review](postmortems/2026-12-15-eks-cutover.md)). Blocked: `eks-up.sh` restores every new EKS database
-      from k3s's archive, so it must learn to restore from EKS's own first.
+      ([cutover review](postmortems/2026-12-15-eks-cutover.md)). What still blocked it is gone too: on 2026-12-20
+      `make eks-up` restored EKS's database from its own archive with no k3s cluster up, and EKS then took 45 minutes
+      of heavy checkouts without a server error ([eks.md](eks.md#eks-on-its-own)). Left to decide: remove the k3s
+      Terraform, or keep it as a documented alternative.
 
 **Done when:** Traffic is fully on EKS, the k3s Terraform is removed (or kept as a documented alternative), and the
 cutover has a written postmortem-style review, including how much budget it spent.
