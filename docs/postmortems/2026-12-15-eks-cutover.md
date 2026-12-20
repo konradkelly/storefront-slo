@@ -164,7 +164,7 @@ alone costs about $8.50, plus $1 for each node Karpenter adds (one, during this 
 | Alert on the load generator's failures, which no cluster can see | detect | | PR #4 |
 | 5 GiB for each of EKS's Postgres volumes | prevent | | PR #6 |
 | Heavy checkouts for 30-60 minutes: the disk stays well below full | detect | | done 2026-12-20: 8% after 45 minutes ([eks.md](../eks.md#eks-on-its-own)) |
-| A switchover under load, on an image with the PR #6 fix: any 500s show in the budget | detect | | open; that fix isn't in a released image yet |
+| A switchover under load, on an image with the PR #6 fix: any 500s show in the budget | detect | | open; the first image with that fix was released on 2026-12-20 |
 | Run the load for at least 30 minutes before a switchover, or expect a page | process | | open |
 | Make each ramp step wait until EKS has served a minimum number of checkouts, not only a number of minutes | process | | open |
 | Let `eks-up.sh` restore from EKS's own archive | process | | PR #8, checked on AWS 2026-12-20 |
