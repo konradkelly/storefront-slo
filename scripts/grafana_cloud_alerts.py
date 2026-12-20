@@ -68,7 +68,7 @@ def api(method, path, body=None, missing_ok=False):
             return None
         # Only Grafana's message: never the request, which can carry the webhook or the token.
         detail = error.read().decode(errors="replace")[:300]
-        hint = " (does the service account have the Editor role?)" if error.code in (401, 403) else ""
+        hint = " (does the service account have the Admin role?)" if error.code in (401, 403) else ""
         sys.exit(f"{method} {path}: HTTP {error.code}{hint}\n{detail}")
     except (urllib.error.URLError, TimeoutError) as error:
         sys.exit(f"Can't reach {URL}: {getattr(error, 'reason', error)}. Safe to run again.")
