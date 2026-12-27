@@ -20,6 +20,8 @@ Java dependencies (34 HIGH, 8 CRITICAL), and the gate blocked publishing. Fixed 
 - Spring Boot 3.3.4 → **4.1.1** (Spring Framework 7.0.9; CVE-2026-47884 has no 6.x fix).
 - Tomcat 11.0.25 and Jackson 3.1.7 pinned ahead of Boot's managed versions (`app/pom.xml`).
   Remove the pins once a Boot release manages these or newer.
+  Removed 2026-12-27 with Spring Boot 4.1.4, which manages Tomcat 11.0.30 and Jackson 3.1.9: Tomcat
+  11.0.25's CVE-2026-118028 (CRITICAL) blocked the release of e103159.
 - Runtime base `eclipse-temurin:21.0.12.1_1-jre-noble` (Ubuntu 24.04). The default tag moved to
   Ubuntu 26.04, whose image adds a `pebble` Go binary with HIGH Go stdlib CVEs.
 
