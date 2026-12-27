@@ -22,11 +22,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 tf() { terraform -chdir=terraform/aws/eks "$@"; }
+source scripts/lib/tfstate.sh # state_list, in_state
 # The VPC peering first (slice 5): it needs both VPCs, and neither should go while it still points at them.
 bash scripts/peering-down.sh
 account=$(aws sts get-caller-identity --query Account --output text)
 tf init -input=false -reconfigure -backend-config="bucket=storefront-pulse-tfstate-$account" >/dev/null
-if ! tf state list 2>/dev/null | grep -q .; then
+resources=$(state_list) # its own line: under set -e, an unreadable state stops here
+if [ -z "$resources" ]; then
   echo "Nothing in the EKS state: nothing to destroy."
   exit 0
 fi
@@ -42,7 +44,7 @@ lbc_cluster_tag() {
     --query "TagDescriptions[0].Tags[?Key=='elbv2.k8s.aws/cluster'].Value | [0]" --output text
 }
 
-if tf state list | grep -qx 'aws_iam_role_policy.karpenter'; then
+if in_state aws_iam_role_policy.karpenter; then
   echo "== Karpenter's permissions, before its nodes: it would replace them"
   tf destroy -input=false -auto-approve -target=aws_iam_role_policy.karpenter
 fi
@@ -55,7 +57,7 @@ if [[ "$nacl" =~ ^acl-[0-9a-f]+$ ]] && [ -n "$vpc" ]; then
   done
 fi
 
-if tf state list | grep -qx 'aws_eks_node_group.main'; then
+if in_state aws_eks_node_group.main; then
   echo "== Deleting the nodes first"
   tf destroy -input=false -auto-approve -target=aws_eks_node_group.main
 fi
@@ -88,7 +90,7 @@ for tg in $(aws elbv2 describe-target-groups --query 'TargetGroups[].TargetGroup
   fi
 done
 
-if tf state list | grep -qx 'aws_eks_cluster.main'; then
+if in_state aws_eks_cluster.main; then
   echo "== The cluster, and with it the security group that points at the controller's"
   tf destroy -input=false -auto-approve -target=aws_eks_cluster.main
 fi

@@ -20,6 +20,7 @@ export KUBECONFIG="$HOME/.kube/storefront-k3s.yaml" # its own file: never merged
 source scripts/lib/bootstrap.sh # k(), step(), the Slack Secret
 source scripts/lib/archive.sh   # has_base_backup, move_archive, recorded_primary
 tf() { terraform -chdir=terraform/aws/k3s "$@"; }
+source scripts/lib/tfstate.sh # in_state
 
 step "Terraform: VPC, security group, IAM, 1 server + 2 agents"
 account=$(aws sts get-caller-identity --query Account --output text)
@@ -31,7 +32,7 @@ tf init -input=false -reconfigure -backend-config="bucket=storefront-pulse-tfsta
 # primary, and its DNS record starts at weight 100: traffic would write to a copy that stops where EKS took over, or
 # where k3s last replayed it. The bucket records which one is the primary, so this holds with EKS down too (the
 # nightly destroy); EKS's DNS weight covers a cutover that hasn't recorded it yet. A rerun on a running k3s is fine.
-if ! tf state list 2>/dev/null | grep -qx aws_instance.server; then
+if ! in_state aws_instance.server; then
   primary=$(recorded_primary "$bucket") # its own line: under set -e, an unreadable record stops here
   if [ "$primary" = eks ]; then
     echo "EKS's database is the primary (s3://$bucket/primary), so a new k3s would be a second one. Starting k3s as" >&2

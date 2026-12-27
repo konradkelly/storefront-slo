@@ -6,9 +6,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tf() { terraform -chdir=terraform/aws/peering "$@"; }
+source scripts/lib/tfstate.sh # state_list
 account=$(aws sts get-caller-identity --query Account --output text)
 tf init -input=false -reconfigure -backend-config="bucket=storefront-pulse-tfstate-$account" >/dev/null
-if ! tf state list 2>/dev/null | grep -q .; then
+resources=$(state_list) # its own line: under set -e, an unreadable state stops here
+if [ -z "$resources" ]; then
   echo "No VPC peering to remove."
   exit 0
 fi
