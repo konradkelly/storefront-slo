@@ -336,8 +336,13 @@ traffic through the name (`DNS_TTL=10s`, 5 VUs, about 4 req/s), and `make ramp` 
 Then the rollback: `traffic-ramp.sh 0`, and `db-switchover.sh k3s`, which now went ahead (EKS's weight 0). Writes
 stopped for 46 s, against 34-44 s for part 1's switchovers. The data matched on both sides (4,031 orders, the same
 hash of every row), and EKS replayed k3s's new timeline (24) within 6 s. Both storefront Applications were left with
-no overrides. k6's hour had ended by then, so this switchover ran without load: what clients see during those 46 s
-under traffic is still unmeasured.
+no overrides. k6's hour had ended by then, so this switchover ran without load.
+
+**Under load, on 2026-12-26** ([postmortem](postmortems/2026-12-26-switchover-under-load.md)): k6 with 20 VUs on k3s,
+then `db-switchover.sh eks`. Writes were refused for 50 s, which cost 15 cart requests, and the same 19,805 orders were
+on both sides. Every failure reached the error budget, and the cart's page fired. But one API pod reconnected to k3s's
+database on a cached DNS answer as it was demoted, kept those connections after it became a replica, and failed every
+write for 29.5 minutes: 402 more. PR #12 makes the pool drop such a connection at its first refused write.
 
 ### EKS on its own
 
