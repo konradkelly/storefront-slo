@@ -21,6 +21,7 @@ export MSYS_NO_PATHCONV=1
 # aws.exe ends its text output's lines with \r on Windows.
 aws() { (set -o pipefail; command aws "$@" | tr -d '\r'); }
 tf() { terraform -chdir=terraform/aws/loadgen "$@"; }
+source scripts/lib/tfstate.sh # state_list
 say() { echo "== $(date +%T) $*"; }
 usage() {
   echo "usage: $0 up | start <duration, e.g. 30h or 90m> | status | stop | down" >&2
@@ -130,8 +131,10 @@ echo "k6-load: $(systemctl is-active k6-load)"'
 
 # AWS APIs only, no SSM, so the nightly destroy (.github/workflows/k3s-nightly-destroy.yml) can run it too.
 down() {
+  local resources
   tf_init
-  if ! tf state list 2>/dev/null | grep -q .; then
+  resources=$(state_list) # its own line: under set -e, an unreadable state stops here
+  if [ -z "$resources" ]; then
     echo "Nothing in the load generator's state: nothing to destroy."
     return
   fi
