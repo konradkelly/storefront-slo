@@ -173,7 +173,9 @@ wait_for 900 "$to replayed past $lsn from the archive" replayed_past "$to" "$lsn
 say "Pointing the k3s app at $to's database: writes start failing here"
 # Before the demotion, not after: connections the app opens from here on go to $to, which takes writes once
 # promoted. Any opened to $from before the alias changed (DNS caches) still write there until the demotion, which
-# keeps everything they wrote, then closes them.
+# keeps everything they wrote, then closes them. One reopened to $from on a cached answer finds a replica, which
+# refuses its writes: the app drops such a connection at its first refused write (db/EvictReadOnlyConnections).
+# Before that fix, one pod kept ten of them for 30 minutes (2026-12-26).
 stopped=$(now)
 point_k3s_app "$to"
 if [ "$to" = eks ]; then alias=storefront-db-eks.storefront.svc.cluster.local; else alias=storefront-db-rw.storefront.svc.cluster.local; fi

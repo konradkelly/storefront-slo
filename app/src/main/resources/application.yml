@@ -16,6 +16,9 @@ spring:
       # gives up long before 30 s anyway. The cost: during a CloudNativePG failover (about 20 s of queueing in the
       # Phase 2.1 experiment) requests now fail after 5 s instead of waiting it out.
       connection-timeout: 5000
+      # A connection that turns out to be on a read-only database leaves the pool at its first refused write, instead
+      # of failing every write until its maxLifetime (30 minutes): db/EvictReadOnlyConnections.
+      exception-override-class-name: com.example.storefront.db.EvictReadOnlyConnections
   jpa:
     hibernate:
       # Flyway owns the schema (src/main/resources/db/migration). Hibernate only checks that the entities match it,
