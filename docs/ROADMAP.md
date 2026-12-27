@@ -743,8 +743,10 @@ Details are in [eks.md](eks.md).
       The day passed on 2026-12-16: 29.5 hours on EKS alone, no alerts and no server errors
       ([cutover review](postmortems/2026-12-15-eks-cutover.md)). What still blocked it is gone too: on 2026-12-20
       `make eks-up` restored EKS's database from its own archive with no k3s cluster up, and EKS then took 45 minutes
-      of heavy checkouts without a server error ([eks.md](eks.md#eks-on-its-own)). Left to decide: remove the k3s
-      Terraform, or keep it as a documented alternative.
+      of heavy checkouts without a server error ([eks.md](eks.md#eks-on-its-own)). The switchover under load ran on
+      2026-12-26 ([postmortem](postmortems/2026-12-26-switchover-under-load.md)): the budget saw every failure, and
+      it found one pod stuck writing to the old database for 30 minutes (PR #12; to rerun with the fix, which needs
+      k3s). Left to decide after that: remove the k3s Terraform, or keep it as a documented alternative.
 
 **Done when:** Traffic is fully on EKS, the k3s Terraform is removed (or kept as a documented alternative), and the
 cutover has a written postmortem-style review, including how much budget it spent.
