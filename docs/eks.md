@@ -344,6 +344,10 @@ on both sides. Every failure reached the error budget, and the cart's page fired
 database on a cached DNS answer as it was demoted, kept those connections after it became a replica, and failed every
 write for 29.5 minutes: 402 more. PR #12 makes the pool drop such a connection at its first refused write.
 
+**Again on 2026-12-28, with PR #12** ([the rerun](postmortems/2026-12-26-switchover-under-load.md#the-rerun-on-2026-12-28)):
+writes were refused for 49 s, the same 20,402 orders were on both sides, and 22 cart requests failed, all within the
+pause. No connection stayed on k3s's database.
+
 ### EKS on its own
 
 After the cutover, EKS doesn't need k3s. Every database's archive outlives its cluster in the backup bucket, and the
@@ -391,7 +395,8 @@ A checkout latency ticket fired, most likely at the start: three checkouts took 
 a new cluster's Prometheus has no history to weigh them against. Over the whole run it was 10 of 14,282 (0.07%, budget
 1%).
 
-k3s's archive is behind since then: it ends at the soak, without these orders.
+k3s's archive was behind from then until 2026-12-26, when k3s ran as EKS's replica again and archived EKS's writes too.
+After the rerun's teardown on 2026-12-28, both archives end at the same WAL segment.
 
 ### The load generator
 

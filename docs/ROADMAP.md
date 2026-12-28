@@ -737,7 +737,7 @@ Details are in [eks.md](eks.md).
       cut zone; with two (commit 9260dc4), runs 2 and 3 failed for 80 s and 70 s. Karpenter launched its node into the
       cut zone (run 2), and a zonal shift stopped all evictions instead (run 3). Open: Alertmanager and Prometheus
       replicas, how evicted pods get capacity, and a run with an Envoy proxy in the cut zone.
-- [ ] Tear down the k3s environment only after a full day on EKS without burn-rate alerts. The day's load comes from
+- [x] Tear down the k3s environment only after a full day on EKS without burn-rate alerts. The day's load comes from
       a k6 instance on EC2 (`make loadgen-up`, `make load DURATION=30h`; docs/eks.md, "The load generator"), so it
       doesn't depend on a laptop staying on.
       The day passed on 2026-12-16: 29.5 hours on EKS alone, no alerts and no server errors
@@ -745,11 +745,14 @@ Details are in [eks.md](eks.md).
       `make eks-up` restored EKS's database from its own archive with no k3s cluster up, and EKS then took 45 minutes
       of heavy checkouts without a server error ([eks.md](eks.md#eks-on-its-own)). The switchover under load ran on
       2026-12-26 ([postmortem](postmortems/2026-12-26-switchover-under-load.md)): the budget saw every failure, and
-      it found one pod stuck writing to the old database for 30 minutes (PR #12; to rerun with the fix, which needs
-      k3s). Left to decide after that: remove the k3s Terraform, or keep it as a documented alternative.
+      it found one pod stuck writing to the old database for 30 minutes (PR #12). The rerun with the fix, on
+      2026-12-28, had 22 failed cart requests, all within the 49-second pause, against 417.
+      **Decided on 2026-12-28: keep the k3s Terraform as a documented alternative** ([k3s.md](k3s.md)). It isn't run
+      on its own, and `make up` refuses while EKS's database is the recorded primary.
 
 **Done when:** Traffic is fully on EKS, the k3s Terraform is removed (or kept as a documented alternative), and the
 cutover has a written postmortem-style review, including how much budget it spent.
+Met on 2026-12-28. RDS stays open, as an optional contrast.
 
 **Experiment:** Terminate a node, or all nodes in one AZ, while k6 runs. Check whether topology spread, the PDB,
 and Karpenter hold the availability SLO without manual steps. Then compare with the Phase 4a control-plane outage.
