@@ -3,6 +3,11 @@
 The storefront on a cloud cluster you run yourself: one k3s server and two agents on EC2, one per zone in
 us-east-1, with the same platform, SLO rules, dashboards and Argo CD delivery as kind.
 
+**Since 2026-12-28 this is a documented alternative.** The storefront runs on EKS ([eks.md](eks.md)), and this
+Terraform and its scripts are kept but not run on their own. `make up` refuses while the backup bucket records EKS's
+database as the primary, because a new k3s would be a second one. To run k3s again, for example for a switchover test,
+record it as the primary first: [eks.md, "EKS on its own"](eks.md#eks-on-its-own) says when that's safe.
+
 ```
 terraform/aws/bootstrap   once: state and backup buckets, budget alert, GitHub OIDC role   (~$0/month, kept)
 terraform/aws/k3s         make up / make down: VPC, nodes, IAM                  (~$0.15/hr while up)

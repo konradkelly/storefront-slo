@@ -102,12 +102,39 @@ The two other pods' failures stopped by about 16:34, when EKS was promoted.
 
 | Action | Type | Owner | Tracking |
 |--------|------|-------|----------|
-| Drop a pooled connection whose write is refused as read-only | mitigate | | PR #12 |
-| Rerun the switchover under load with PR #12: about 15 failed cart requests, not 417 | detect | | open |
-| Make the down scripts fail, not skip, when they can't read their Terraform state | prevent | | open |
+| Drop a pooled connection whose write is refused as read-only | mitigate | | PR #12, released 2026-12-27 |
+| Rerun the switchover under load with PR #12: about 15 failed cart requests, not 417 | detect | | done 2026-12-28: 22, all in the pause ([below](#the-rerun-on-2026-12-28)) |
+| Make the down scripts fail, not skip, when they can't read their Terraform state | prevent | | PR #13 |
 | Decide whether the app should retry a write refused as read-only | mitigate | | open (from the cutover review) |
+
+## The rerun on 2026-12-28
+
+The same test on the first image with PR #12, released on 2026-12-27 with #15 (Spring Boot 4.1.4, after a Tomcat CVE
+blocked the release of #12 on its own). Same setup as on 2026-12-26, and nothing was lost this time: k3s had followed EKS
+until the nightly destroy, so its archive ended at the same WAL segment as EKS's. k6 ran `browse` with 20 VUs from 12:55,
+and `db-switchover.sh eks` ran from 13:33:11 to 13:36:10.
+
+| | 2026-12-26 | 2026-12-28 |
+|---|---|---|
+| Writes refused | 50 s | 49 s |
+| Orders at the demotion, the same on both sides | 19,805 | 20,402 |
+| Failed cart requests | 417 | **22** |
+| By pod | 402 on `h96pm`, 7 and 8 on the others | 9, 8 and 5 |
+| Last failed write | 17:02:56, 29.5 minutes after the pause | 13:34:17, as writes came back |
+| App connections on the demoted database afterwards | 10 | 0 |
+| Cart budget, read after the pause | -61 at 16:50 | -6.5 at 13:42 |
+
+The pool dropped 23 connections at a write refused as read-only (SQLState 25006), spread over all three pods between
+13:33:47 and 13:34:17, and 7 more when a database restarted (SQLState 57P01): k3s's at its demotion, EKS's after its
+promotion. The other routes had 8 server errors: 2 on `/orders` and 6 on product reads, probably on connections the
+restarts cut. None came after the pause: all routes' server errors together stayed at 30 through 13:43.
+
+What this can't show: whether a pod reconnected to k3s's database on a cached DNS answer, as `h96pm` did. Refused writes
+came from both databases in the pause, from EKS before its promotion and from k3s after its demotion. Either way, a pod
+stuck on k3s would have kept failing after 13:34:17, and none did. The teardown left AWS empty, with both archives ending
+at the same segment again.
 
 ## Where the numbers come from
 
-k3s's Prometheus, read at 16:11, 16:50 and 17:10, while both clusters were up; the API pods' logs; `pg_stat_activity` on
+k3s's Prometheus, read at 16:11, 16:50 and 17:10 (on 2026-12-28, at 13:04, 13:42 and 13:43), while both clusters were up; the API pods' logs; `pg_stat_activity` on
 both databases; the `orders` table; `db-switchover.sh`'s own output; the nightly destroy's log; and the AWS APIs.
