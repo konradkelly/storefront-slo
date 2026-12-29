@@ -2,7 +2,7 @@
 #   kind create cluster --config k8s/kind-config.yaml
 #
 # - kind's default CNI (kindnet) does not enforce NetworkPolicy, so it's disabled and Calico is installed
-#   instead (README Step 2). Until Calico is running, nodes stay NotReady.
+#   instead (docs/local.md). Until Calico is running, nodes stay NotReady.
 # - Each worker gets a fake availability zone, so topologySpreadConstraints and "lose a zone" experiments
 #   behave like they will on EKS in Phase 4b.
 # - The control plane maps host ports 80/443 for the ingress controller and is labeled ingress-ready.

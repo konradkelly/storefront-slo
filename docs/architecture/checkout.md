@@ -235,5 +235,3 @@ docker compose --profile load run --rm --no-deps -e PROFILE=checkout-stress -e D
   modes. A unique constraint or a cart-level lock would fix it.
 - **Cart edited between reserve and settle.** Settle deletes the whole cart, including items added after
   the reservation.
-- **Schema is managed by `ddl-auto: update`.** The `status` column and `order_lines` table were added that way.
-  Roadmap Phase 2 moves to Flyway.

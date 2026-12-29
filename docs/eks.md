@@ -1,7 +1,7 @@
 # EKS (Phase 4b)
 
 The same storefront on Amazon EKS, replacing the pieces k3s made us run ourselves ([k3s.md](k3s.md), "What I had to
-run myself"). It's being built in slices, each working before the next
+run myself"). It was built in slices, each working before the next
 ([ROADMAP](ROADMAP.md#phase-4b-migrate-to-eks-later-sprint)):
 
 1. **The cluster**: network, control plane, nodes, EKS add-ons, nightly destroy. *Done, checked on 2026-11-21 (below).*

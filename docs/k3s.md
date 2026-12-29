@@ -10,7 +10,7 @@ record it as the primary first: [eks.md, "EKS on its own"](eks.md#eks-on-its-own
 
 ```
 terraform/aws/bootstrap   once: state and backup buckets, budget alert, GitHub OIDC role   (~$0/month, kept)
-terraform/aws/k3s         make up / make down: VPC, nodes, IAM                  (~$0.15/hr while up)
+terraform/aws/k3s         make up / make down: VPC, nodes, IAM                  (~$0.19/hr while up)
 k8s/overlays/k3s          what Argo CD deploys: base + S3 backups + GHCR image
 scripts/k3s-up.sh         terraform apply → kubeconfig → Secrets → Argo CD, which installs the rest (k8s/platform)
 ```
@@ -205,7 +205,7 @@ Phase 4b is structured around this list: each row is something EKS, or another A
 | **Cluster secrets** | Join token and admin kubeconfig in SSM Parameter Store, `--secrets-encryption` for etcd/SQLite | Rotation is manual. |
 | **Load balancing** | ServiceLB claims port 80 on every node; the Elastic IP points at the server | All traffic enters through the server's IP. If the server stops, so does ingress, even though agents still run Envoy. |
 | **Storage** | local-path: each PVC is a directory on one node's root disk | A Postgres volume dies with its node. WAL archiving and daily base backups to S3 cover data, not availability. |
-| **Database backups** | CloudNativePG Barman Cloud plugin + cert-manager → S3, bucket destroyed by `make down` | Backups don't outlive the environment. The plugin runs one pod, and while it's down CNPG doesn't fail over at all (tested: 3m 57s with no failover). |
+| **Database backups** | CloudNativePG Barman Cloud plugin + cert-manager → S3, in a bucket that outlives `make down` ([Keeping the data](#keeping-the-data)) | Restoring into a new cluster is yours to script. The plugin runs one pod, and while it's down CNPG doesn't fail over at all (tested: 3m 57s with no failover). |
 | **NetworkPolicy** | k3s's embedded kube-router enforces it (unlike kind's default CNI) | Same results as Calico on kind once a pod runs (`scripts/netpol-check.sh k3s`). But kube-router programs a new pod 0.3-0.9 s after it starts: until then its egress is open, and other pods' allow lists don't include it yet. |
 | **Where system pods run** | Wherever the scheduler puts them. k3s doesn't taint its server, so it got the Postgres primary, the only CoreDNS replica and Alertmanager | Stopping the server took the database, DNS and alert delivery with the control plane. Stopping an agent moved its pods onto the server until the server stalled. A managed control plane isn't a node the scheduler can fill. |
 | **Memory for the node itself** | Nothing reserved for k3s or the OS (`--kube-reserved`, `--system-reserved`) | An overcommitted node stalls instead of evicting pods. On the server, that stalls the control plane too. |

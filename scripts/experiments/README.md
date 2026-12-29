@@ -19,6 +19,9 @@ The notes below are for experiments 1 and 2, which run on Compose. Experiments 3
 and clear nothing. Experiment 3 leaves the database cluster healthy again by the end (the deleted pod returns as the
 standby), and experiment 4 uncordons the node it drained.
 
+Experiments 3-5 haven't been updated since Argo Rollouts took over the API's pods (2026-10-31). They still read and restart
+the Deployment, which now stays at 0 replicas, so their replica counts and experiment 4's rolling restart no longer work.
+
 - **It clears Prometheus storage** (`docker compose rm -sfv prometheus`) so old data doesn't skew the numbers, and
   recreates the API with a different `PAYMENT_FAILURE_RATE`. Real Slack notifications go out.
 - The Compose stack must be up (`docker compose up -d`). Run the scripts from **Git Bash**. They need `docker`,
