@@ -85,6 +85,30 @@ Traffic by step, without the probe:
 | 100%, first 2 minutes | 417 of 510 | 82% |
 | 100%, after that | all | 100% |
 
+![Requests per second, stacked by cluster: EKS's share is a small bump during the 10% step, swings during the 50% step, and
+is nearly everything from 20:45](img/2026-12-14-cutover-traffic-by-cluster.png)
+
+*The ramp, in Pacific time (UTC-8): weight 10 at 20:20, 50 at 20:31, 100 at 20:42. The total stays near 4 requests a second.
+The sliver left on k3s at the end is the synthetic probe. The three failures came before this chart starts.*
+
+### The soak
+
+29 hours of the soak on EKS alone, from 12-14 21:00 to 12-16 02:10 Pacific:
+
+![Checkout p99 between 0.23 and 0.38 seconds, under a line at 0.5](img/2026-12-16-eks-soak-checkout-p99.png)
+
+*Checkout p99 in seconds (green) against the 500 ms limit (yellow), over 30-minute windows. The axis starts at 0.2. Each
+window holds only about 80 checkouts, so one slow checkout lifts the line until it leaves the window.*
+
+![CPU use of four nodes: mostly between 4% and 15%, with short spikes up to 34%](img/2026-12-16-eks-soak-node-cpu.png)
+
+*CPU use by node, as a fraction. The cause of the yellow node's spikes wasn't looked into.*
+
+![Memory use of four nodes: three flat at about 21%, 54% and 56%, one rising from 70% to about 76% and levelling
+off](img/2026-12-16-eks-soak-node-memory.png)
+
+*Memory use by node, as a fraction, with the same colors. The axis starts just below 0.2.*
+
 ## Detection
 
 Nothing detected the three failures. Two gaps lined up:
@@ -117,8 +141,9 @@ isn't wrong, but the sample is tiny. With more traffic behind it, the same 3 err
 - **The order held:** database first, then traffic. Orders from k3s's app went to EKS's database until the ramp ended.
 - **We now know what a switchover costs shoppers:** 3 failures, in at least 20 seconds of refused writes. Earlier ones
   stopped writes for 29 to 46 seconds by the script's own, wider measure, but nobody had counted failed requests.
-- **EKS was steady.** The API stayed at 3 pods and the cluster at 4 nodes. No node went over 80% of its memory or 35%
-  of its CPU.
+- **EKS was steady.** The API stayed at 3 pods and the cluster at 4 nodes. No node went over 35% of
+  its CPU. One node briefly reached 82% of its memory, and otherwise stayed at or under about 80%
+  ([charts](#the-soak)).
 - **The load generator** ran for 30 hours without a laptop, and its count settled what the clusters couldn't.
 - **k3s stayed a true fallback.** It replayed everything EKS wrote, and kept archiving it too.
 
@@ -173,5 +198,6 @@ alone costs about $8.50, plus $1 for each node Karpenter adds (one, during this 
 ## Where the numbers come from
 
 Both clusters' Prometheus, read on 2026-12-16 while both clusters were still up; the app's and Postgres's logs; the `orders`
-table; CloudTrail, for the DNS changes; and k6's counter in Grafana Cloud. The probe's share (one request every 15 s per
-cluster) is subtracted from the request counts, so those are approximate. Costs are the docs' list prices, not the bill.
+table; CloudTrail, for the DNS changes; and k6's counter in Grafana Cloud. The charts are from Grafana Cloud, taken on 2026-12-29, and include the probe. In the
+request counts, its share (one request every 15 s per cluster) is subtracted, so those are approximate. Costs are the docs'
+list prices, not the bill.
