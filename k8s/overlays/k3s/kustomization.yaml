@@ -76,4 +76,4 @@ patches:
 images:
   - name: storefront-api
     newName: ghcr.io/konradkelly/storefront-slo
-    digest: sha256:17c4a0f3b0b6b2289452b4db3120992b4133d9bbb1bfa2aadfca4a65aee76289
+    digest: sha256:92267123d7a35da2356116f1d4bcf175eb8a8b82af1782be3a12e86f4ce72a54
