@@ -20,11 +20,12 @@ unreliable). The work is in everything around it. All traffic is synthetic, gene
 | **Shipping a release that breaks 10% of checkouts** | Rolled back automatically after 4m 16s at 20% of traffic, for 0.05% of the 28-day error budget ([write-up](docs/delivery.md#experiment-a-bad-release-2026-10-31-kind)) |
 | **A payment outage failing 30% of checkouts** | Paged after 13m 45s, with 2.2% of the 28-day budget spent ([postmortem](docs/postmortems/2026-10-27-k3s-soak-fast-burn.md)) |
 
-![SLO dashboard during the payment outage: the checkout error budget falls below zero, and the burn rate spikes past the
-paging threshold](docs/postmortems/img/2026-10-27-fast-burn-6h.png)
+![Requests per second, stacked by cluster: k3s serves almost everything until 20:31, EKS takes over by 20:45, and the total
+stays near 4 throughout](docs/postmortems/img/2026-12-14-cutover-traffic-by-cluster.png)
 
-*The SLO dashboard after the payment outage. The page fires when the 1-hour and 5-minute burn rates are both above the
-upper dashed line.*
+*Requests per second by cluster as DNS moved traffic from k3s to EKS in steps of 10%, 50% and 100%, December 14
+(Pacific). The total holds steady. At 50%, EKS's share swings because one load generator follows one DNS answer at a time.
+The move's three failed requests came earlier, during the database switchover.*
 
 ## What the failures taught me
 
@@ -41,6 +42,12 @@ upper dashed line.*
 - **Redundant pods aren't enough if their controller is a single copy.** The database failed over in under two minutes,
   but the only gateway controller was in the lost zone, so traffic kept going to a dead pod.
   ([postmortem](docs/postmortems/2026-12-06-eks-zone-failure.md))
+
+![SLO dashboard during the payment outage: the checkout error budget falls below zero, and the burn rate spikes past the
+paging threshold](docs/postmortems/img/2026-10-27-fast-burn-6h.png)
+
+*The SLO dashboard after the payment outage. The page fires when the 1-hour and 5-minute burn rates are both above the
+upper dashed line.*
 
 All ten write-ups are in [docs/postmortems](docs/postmortems).
 
