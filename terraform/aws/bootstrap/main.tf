@@ -173,8 +173,9 @@ resource "aws_iam_role" "github_k3s" {
 
 # Enough to refresh and destroy the k3s, EKS, peering and load generator stacks (terraform/aws/k3s, eks, peering,
 # loadgen), and nothing outside them where IAM allows scoping: IAM, S3, SSM and EKS are limited to the stacks' names,
-# and load balancers to the ones the EKS cluster's controller tagged. EC2 is limited to the region, because many EC2 delete calls can't be scoped by
-# tag. Tighten further if this account ever holds anything that matters.
+# and load balancers to the ones the EKS cluster's controller tagged. EC2 is limited to the region and to what the
+# stacks use; only instances, volumes and tags are limited by tag.
+# Tighten further if this account ever holds anything that matters.
 data "aws_iam_policy_document" "github_k3s" {
   statement {
     sid     = "StateBucket"
@@ -189,9 +190,57 @@ data "aws_iam_policy_document" "github_k3s" {
   }
   # The cluster and everything under it: node groups, add-ons, access entries, Pod Identity associations.
   statement {
-    sid       = "EKSCluster"
-    actions   = ["eks:*"]
-    resources = ["arn:aws:eks:${var.region}:${local.account_id}:*/storefront-eks*"]
+    sid = "EKSCluster"
+    actions = [
+      "eks:Create*", "eks:Update*", "eks:Delete*", "eks:Describe*", "eks:List*",
+      "eks:TagResource", "eks:UntagResource", "eks:CancelUpdate", "eks:StartInsightsRefresh",
+    ]
+    resources = [
+      "arn:aws:eks:${var.region}:${local.account_id}:cluster/storefront-eks",
+      "arn:aws:eks:${var.region}:${local.account_id}:*/storefront-eks/*", # node groups, add-ons, access entries, ...
+    ]
+  }
+  # AWS's documentation disagrees on whether CreateCluster can be limited to a cluster's name, so this allows it by the
+  # tag Terraform gives everything (versions.tf). Tagging it needs eks:TagResource, which is limited to the name.
+  statement {
+    sid       = "EKSCreateCluster"
+    actions   = ["eks:CreateCluster"]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestedRegion"
+      values   = [var.region]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/Project"
+      values   = ["storefront-pulse"]
+    }
+  }
+  # These have no resource to limit them to.
+  statement {
+    sid       = "EKSLookups"
+    actions   = ["eks:DescribeAddonVersions", "eks:DescribeAddonConfiguration", "eks:DescribeClusterVersions", "eks:ListClusters"]
+    resources = ["*"]
+  }
+  # Creating a cluster or node group hands it a role, and checks for the roles EKS itself uses.
+  statement {
+    sid       = "EKSPassRole"
+    actions   = ["iam:PassRole"]
+    resources = ["arn:aws:iam::${local.account_id}:role/storefront-eks-*"]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["eks.amazonaws.com", "pods.eks.amazonaws.com", "ec2.amazonaws.com"]
+    }
+  }
+  statement {
+    sid     = "EKSServiceRoles"
+    actions = ["iam:GetRole", "iam:CreateServiceLinkedRole"]
+    resources = [
+      "arn:aws:iam::${local.account_id}:role/aws-service-role/eks.amazonaws.com/*",
+      "arn:aws:iam::${local.account_id}:role/aws-service-role/eks-nodegroup.amazonaws.com/*",
+    ]
   }
   # scripts/eks-down.sh deletes the load balancers Kubernetes created, which Terraform doesn't own. Describe calls
   # can't be scoped; deletes only reach what carries the cluster's tag.
@@ -211,8 +260,8 @@ data "aws_iam_policy_document" "github_k3s" {
     }
   }
   statement {
-    sid       = "EC2InRegion"
-    actions   = ["ec2:*"]
+    sid       = "EC2Read"
+    actions   = ["ec2:Describe*", "ec2:GetSubnetCidrReservations"]
     resources = ["*"]
     condition {
       test     = "StringEquals"
@@ -220,11 +269,112 @@ data "aws_iam_policy_document" "github_k3s" {
       values   = [var.region]
     }
   }
+  # What the EKS stack needs to create, change and delete its network and launch templates, and the other stacks to
+  # delete theirs. RunInstances is for EKS: creating a node group from a launch template requires it.
+  statement {
+    sid = "EC2Stacks"
+    actions = [
+      "ec2:CreateVpc", "ec2:ModifyVpcAttribute", "ec2:DeleteVpc", "ec2:DeleteVpcPeeringConnection",
+      "ec2:CreateSubnet", "ec2:ModifySubnetAttribute", "ec2:DeleteSubnet",
+      "ec2:CreateSubnetCidrReservation", "ec2:DeleteSubnetCidrReservation",
+      "ec2:CreateRouteTable", "ec2:DeleteRouteTable", "ec2:CreateRoute", "ec2:ReplaceRoute", "ec2:DeleteRoute",
+      "ec2:AssociateRouteTable", "ec2:ReplaceRouteTableAssociation", "ec2:DisassociateRouteTable",
+      "ec2:CreateInternetGateway", "ec2:AttachInternetGateway", "ec2:DetachInternetGateway", "ec2:DeleteInternetGateway",
+      "ec2:CreateNatGateway", "ec2:DeleteNatGateway",
+      "ec2:AllocateAddress", "ec2:AssociateAddress", "ec2:DisassociateAddress", "ec2:ReleaseAddress",
+      "ec2:CreateVpcEndpoint", "ec2:ModifyVpcEndpoint", "ec2:DeleteVpcEndpoints",
+      "ec2:CreateSecurityGroup", "ec2:DeleteSecurityGroup", "ec2:ModifySecurityGroupRules",
+      "ec2:AuthorizeSecurityGroupIngress", "ec2:AuthorizeSecurityGroupEgress",
+      "ec2:RevokeSecurityGroupIngress", "ec2:RevokeSecurityGroupEgress",
+      "ec2:CreateNetworkAcl", "ec2:DeleteNetworkAcl", "ec2:CreateNetworkAclEntry", "ec2:DeleteNetworkAclEntry",
+      "ec2:ReplaceNetworkAclAssociation", "ec2:DetachNetworkInterface", "ec2:DeleteNetworkInterface",
+      "ec2:CreateLaunchTemplate", "ec2:CreateLaunchTemplateVersion", "ec2:ModifyLaunchTemplate",
+      "ec2:DeleteLaunchTemplate", "ec2:DeleteLaunchTemplateVersions",
+      "ec2:RunInstances",
+    ]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestedRegion"
+      values   = [var.region]
+    }
+  }
+  # Instances and volumes hold data, so only the ones the stacks or the cluster tagged. eks-down.sh finds them by the
+  # same tags.
+  statement {
+    sid       = "EC2TerminateStackInstances"
+    actions   = ["ec2:TerminateInstances"]
+    resources = ["arn:aws:ec2:${var.region}:${local.account_id}:instance/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/Project"
+      values   = ["storefront-pulse"]
+    }
+  }
+  statement {
+    sid       = "EC2TerminateKarpenterInstances"
+    actions   = ["ec2:TerminateInstances"]
+    resources = ["arn:aws:ec2:${var.region}:${local.account_id}:instance/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/kubernetes.io/cluster/storefront-eks"
+      values   = ["owned"]
+    }
+  }
+  statement {
+    sid       = "EC2DeleteClusterVolumes"
+    actions   = ["ec2:DeleteVolume"]
+    resources = ["arn:aws:ec2:${var.region}:${local.account_id}:volume/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/storefront/cluster"
+      values   = ["storefront-eks"]
+    }
+  }
+  # Tags decide what the statements above can delete, so: only while creating something, on what the stacks already
+  # own, or Karpenter's one tag on the cluster's security group (terraform/aws/eks/karpenter.tf).
+  statement {
+    sid       = "EC2TagOnCreate"
+    actions   = ["ec2:CreateTags"]
+    resources = ["arn:aws:ec2:${var.region}:${local.account_id}:*"]
+    condition {
+      test     = "Null"
+      variable = "ec2:CreateAction"
+      values   = ["false"]
+    }
+  }
+  statement {
+    sid       = "EC2TagStackResources"
+    actions   = ["ec2:CreateTags", "ec2:DeleteTags"]
+    resources = ["arn:aws:ec2:${var.region}:${local.account_id}:*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/Project"
+      values   = ["storefront-pulse"]
+    }
+  }
+  statement {
+    sid       = "EC2TagClusterSecurityGroup"
+    actions   = ["ec2:CreateTags", "ec2:DeleteTags"]
+    resources = ["arn:aws:ec2:${var.region}:${local.account_id}:security-group/*"]
+    condition {
+      test     = "ForAllValues:StringEquals"
+      variable = "aws:TagKeys"
+      values   = ["karpenter.sh/discovery"]
+    }
+    condition {
+      test     = "Null"
+      variable = "aws:TagKeys"
+      values   = ["false"]
+    }
+  }
   statement {
     sid     = "StackIAM"
-    actions = ["iam:Get*", "iam:List*", "iam:Delete*", "iam:Detach*", "iam:Remove*", "iam:Tag*", "iam:Untag*", "iam:PassRole"]
+    actions = ["iam:Get*", "iam:List*", "iam:Delete*", "iam:Detach*", "iam:Remove*", "iam:Tag*", "iam:Untag*"]
     resources = [
-      "arn:aws:iam::${local.account_id}:role/storefront-k3s-*",
+      # Named, not storefront-k3s-*: that would include this role itself.
+      "arn:aws:iam::${local.account_id}:role/storefront-k3s-server",
+      "arn:aws:iam::${local.account_id}:role/storefront-k3s-agent",
       "arn:aws:iam::${local.account_id}:instance-profile/storefront-k3s-*",
       "arn:aws:iam::${local.account_id}:user/storefront-k3s-*",
       "arn:aws:iam::${local.account_id}:policy/storefront-k3s-*",
@@ -249,8 +399,14 @@ data "aws_iam_policy_document" "github_k3s" {
   }
   statement {
     sid       = "Lookups"
-    actions   = ["ssm:DescribeParameters", "ssm:GetParameter", "sts:GetCallerIdentity"]
-    resources = ["*"] # includes the public AL2023 AMI parameter under /aws/service/
+    actions   = ["ssm:DescribeParameters", "sts:GetCallerIdentity"]
+    resources = ["*"]
+  }
+  # AWS's public parameters only (the AL2023 AMI), not the storefront's secrets under /storefront/.
+  statement {
+    sid       = "PublicParameters"
+    actions   = ["ssm:GetParameter"]
+    resources = ["arn:aws:ssm:${var.region}::parameter/aws/service/*"]
   }
   # Each stack's weighted A record on the storefront's name (terraform/aws/{k3s,eks}/dns.tf). The destroy finds the
   # zone, reads the record and deletes it: only DELETE, only A records, only that one name, so CI can't point the
